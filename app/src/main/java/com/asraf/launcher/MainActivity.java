@@ -1189,9 +1189,11 @@ public class MainActivity extends Activity {
                 .setTitle("TV Power & Screensavers")
                 .setItems(items, (d, which) -> {
                     if (which == 0) {
-                        new FireplaceScreensaverDialog(this, prefs, currentWeather).show();
+                        new VideoScreensaverDialog(this, prefs, currentWeather,
+                                R.raw.screensaver_fireplace, true).show();
                     } else if (which == 1) {
-                        new OledScreensaverDialog(this, prefs, currentWeather, true).show();
+                        new VideoScreensaverDialog(this, prefs, currentWeather,
+                                R.raw.screensaver_ambient, false).show();
                     } else if (which == 2) {
                         new OledScreensaverDialog(this, prefs, currentWeather, false).show();
                     } else if (which == 3) {
