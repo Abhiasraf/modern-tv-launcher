@@ -1,0 +1,1142 @@
+package com.asraf.launcher;
+
+import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.text.TextUtils;
+import android.text.format.DateFormat;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class MainActivity extends Activity {
+
+    private static final String PKG_SMARTTUBE = "org.smarttube.stable";
+    private static final String PKG_SMARTTUBE_BETA = "org.smarttube.beta";
+    private static final String PKG_YODESI = "com.ome.yodesi";
+    private static final String PKG_ASRAFTV = "com.asraf.tv";
+    private static final String PKG_TAPOVISION = "com.tapovision.tv";
+    private static final String PKG_YOUTUBE = "com.google.android.youtube.tv";
+    private static final String PKG_SURFSHARK = "com.surfshark.vpnclient.android";
+    private static final String PKG_MXPLAYER_PRO = "com.mxtech.videoplayer.pro";
+    private static final String PKG_MXPLAYER = "com.mxtech.videoplayer.ad";
+    private static final String PKG_PLAYSTORE = "com.android.vending";
+
+    private static final float[] HERO_SLOT_FOCAL_X = new float[]{0.22f, 0.50f, 0.78f};
+    private static final long WEATHER_REFRESH_MS = 30L * 60L * 1000L;
+
+    private static final Typeface TF_LIGHT = Typeface.create("sans-serif-light", Typeface.NORMAL);
+    private static final Typeface TF_REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
+    private static final Typeface TF_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    private static final Typeface TF_MEDIUM_BOLD = Typeface.create("sans-serif-medium", Typeface.BOLD);
+
+    private final DecelerateInterpolator scaleInterpolator = new DecelerateInterpolator();
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
+    private final List<DynamicBinding> dynamicBindings = new ArrayList<>();
+    private final Set<Network> activeVpnNetworks = Collections.synchronizedSet(new HashSet<>());
+
+    private final Map<String, HeroSpec> heroCatalog = new LinkedHashMap<>();
+    private final Map<String, UtilitySpec> utilCatalog = new LinkedHashMap<>();
+
+    private LauncherPrefs prefs;
+    private AmbientBackdropView backdrop;
+    private WeatherEffectView weatherEffectView;
+    private LinearLayout heroRow;
+    private LinearLayout utilRow;
+    private TextView clockView;
+    private TextView dateView;
+    private LinearLayout weatherBox;
+    private TextView weatherSymbolView;
+    private TextView weatherTempView;
+    private TextView weatherDetailView;
+    private TextView vpnDot;
+    private TextView vpnLabel;
+    private View vpnPill;
+    private GradientDrawable vpnPillBg;
+    private View firstHeroCard;
+    private AllAppsDialog allAppsDialog;
+    private LauncherSettingsDialog settingsDialog;
+    private WeatherManager.WeatherData currentWeather;
+
+    private SimpleDateFormat timeFmt;
+    private SimpleDateFormat dateFmt;
+    private Locale cachedLocale;
+    private boolean cached24Hour;
+
+    private boolean vpnCallbackRegistered;
+    private boolean packageReceiverRegistered;
+    private boolean vpnActive;
+
+    private final Runnable clockTicker = new Runnable() {
+        @Override
+        public void run() {
+            updateClock();
+            scheduleNextClockTick();
+        }
+    };
+
+    private final Runnable weatherTicker = new Runnable() {
+        @Override
+        public void run() {
+            refreshWeatherAsync(false);
+            handler.postDelayed(this, WEATHER_REFRESH_MS);
+        }
+    };
+
+    private final BroadcastReceiver packageReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            refreshAppsAsync();
+        }
+    };
+
+    private final ConnectivityManager.NetworkCallback vpnCallback = new ConnectivityManager.NetworkCallback() {
+        @Override
+        public void onAvailable(Network network) {
+            activeVpnNetworks.add(network);
+            handler.post(() -> updateVpnUi(!activeVpnNetworks.isEmpty()));
+        }
+
+        @Override
+        public void onLost(Network network) {
+            activeVpnNetworks.remove(network);
+            handler.post(() -> updateVpnUi(!activeVpnNetworks.isEmpty()));
+        }
+    };
+
+    private static class DynamicBinding {
+        final String[] candidatePkgs;
+        final String fallbackLabel;
+        final boolean isUtility;
+        final View containerView;
+        final TextView labelView;
+        final ImageView iconView;
+        volatile String resolvedPkg;
+
+        DynamicBinding(String[] candidatePkgs, String fallbackLabel, boolean isUtility,
+                       View containerView, TextView labelView, ImageView iconView) {
+            this.candidatePkgs = candidatePkgs;
+            this.fallbackLabel = fallbackLabel;
+            this.isUtility = isUtility;
+            this.containerView = containerView;
+            this.labelView = labelView;
+            this.iconView = iconView;
+            this.resolvedPkg = candidatePkgs[0];
+        }
+    }
+
+    private static class ResolvedAppInfo {
+        final DynamicBinding binding;
+        final String resolvedPkg;
+        final boolean installed;
+        final String label;
+        final Drawable icon;
+
+        ResolvedAppInfo(DynamicBinding binding, String resolvedPkg, boolean installed,
+                        String label, Drawable icon) {
+            this.binding = binding;
+            this.resolvedPkg = resolvedPkg;
+            this.installed = installed;
+            this.label = label;
+            this.icon = icon;
+        }
+    }
+
+    private static class HeroSpec {
+        final String id;
+        final String[] candidatePkgs;
+        final String title;
+        final String badge;
+        final String subtitle;
+        final int gradTop;
+        final int gradBottom;
+        final int accent;
+        final int aura;
+
+        HeroSpec(String id, String[] candidatePkgs, String title, String badge, String subtitle,
+                 int gradTop, int gradBottom, int accent, int aura) {
+            this.id = id;
+            this.candidatePkgs = candidatePkgs;
+            this.title = title;
+            this.badge = badge;
+            this.subtitle = subtitle;
+            this.gradTop = gradTop;
+            this.gradBottom = gradBottom;
+            this.accent = accent;
+            this.aura = aura;
+        }
+    }
+
+    private static class UtilitySpec {
+        final String id;
+        final String[] candidatePkgs;
+        final String label;
+
+        UtilitySpec(String id, String[] candidatePkgs, String label) {
+            this.id = id;
+            this.candidatePkgs = candidatePkgs;
+            this.label = label;
+        }
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = new LauncherPrefs(this);
+        initCatalogs();
+
+        FrameLayout root = new FrameLayout(this);
+        root.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        backdrop = new AmbientBackdropView(this);
+        backdrop.setGlowEnabled(prefs.isAmbientGlowEnabled());
+        root.addView(backdrop, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        weatherEffectView = new WeatherEffectView(this);
+        weatherEffectView.setEffectEnabled(prefs.isShowWeather() && prefs.isWeatherEffectsEnabled());
+        root.addView(weatherEffectView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(48), dp(28), dp(48), dp(26));
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
+
+        // 1. Minimalist Top Bar (Clock + Date + Weather | VPN + Customize + Settings)
+        content.addView(buildTopBar(), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Spacer
+        content.addView(new View(this), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 0.7f));
+
+        // 2. Hero Section Label
+        TextView heroLabel = new TextView(this);
+        heroLabel.setText("WATCH NOW");
+        heroLabel.setTextColor(0x88CBD5E1);
+        heroLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        heroLabel.setLetterSpacing(0.18f);
+        heroLabel.setTypeface(TF_MEDIUM);
+        LinearLayout.LayoutParams hlLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlLp.bottomMargin = dp(12);
+        hlLp.leftMargin = dp(4);
+        content.addView(heroLabel, hlLp);
+
+        // 3. Centerpiece: 3 Large Hero Cards
+        heroRow = new LinearLayout(this);
+        heroRow.setOrientation(LinearLayout.HORIZONTAL);
+        heroRow.setClipChildren(false);
+        heroRow.setClipToPadding(false);
+        content.addView(heroRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Bottom Spacer
+        content.addView(new View(this), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // 4. Bottom Utility Bar
+        TextView utilLabel = new TextView(this);
+        utilLabel.setText("MORE APPS");
+        utilLabel.setTextColor(0x66CBD5E1);
+        utilLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        utilLabel.setLetterSpacing(0.18f);
+        utilLabel.setTypeface(TF_MEDIUM);
+        LinearLayout.LayoutParams ulLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ulLp.bottomMargin = dp(8);
+        ulLp.leftMargin = dp(4);
+        content.addView(utilLabel, ulLp);
+
+        HorizontalScrollView utilScroll = new HorizontalScrollView(this);
+        utilScroll.setHorizontalScrollBarEnabled(false);
+        utilScroll.setClipChildren(false);
+        utilScroll.setClipToPadding(false);
+        utilScroll.setPadding(0, dp(4), 0, dp(4));
+
+        utilRow = new LinearLayout(this);
+        utilRow.setOrientation(LinearLayout.HORIZONTAL);
+        utilRow.setClipChildren(false);
+        utilRow.setClipToPadding(false);
+
+        utilScroll.addView(utilRow, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        content.addView(utilScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        root.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        setContentView(root);
+
+        rebuildAppRows();
+        applyDisplayPrefs();
+        updateVpnUi(false);
+
+        // Show cached weather immediately if available
+        currentWeather = WeatherManager.getCached(prefs);
+        applyWeatherUi();
+
+        registerPackageReceiver();
+        refreshWeatherAsync(false);
+
+        if (firstHeroCard != null) {
+            firstHeroCard.post(() -> firstHeroCard.requestFocus());
+        }
+    }
+
+    private void initCatalogs() {
+        heroCatalog.put("smarttube", new HeroSpec(
+                "smarttube",
+                new String[]{PKG_SMARTTUBE, PKG_SMARTTUBE_BETA},
+                "SmartTube", "AD-FREE",
+                "YouTube without ads · 4K HDR",
+                0xFF280D12, 0xFF10080C, 0xFFFF4D5E, 0xFFB91C1C));
+        heroCatalog.put("yodesi", new HeroSpec(
+                "yodesi",
+                new String[]{PKG_YODESI},
+                "YoDesi", "DESI TV",
+                "Indian TV serials & shows",
+                0xFF2B0B20, 0xFF100811, 0xFFF453B8, 0xFFDB2777));
+        heroCatalog.put("asraftv", new HeroSpec(
+                "asraftv",
+                new String[]{PKG_ASRAFTV},
+                "AsrafTV", "CINEMA",
+                "Movies, live channels & series",
+                0xFF101938, 0xFF0A0D1C, 0xFF6C8CFF, 0xFF4F46E5));
+
+        utilCatalog.put("tapovision", new UtilitySpec("tapovision", new String[]{PKG_TAPOVISION}, "Tapo Vision"));
+        utilCatalog.put("youtube", new UtilitySpec("youtube", new String[]{PKG_YOUTUBE}, "YouTube"));
+        utilCatalog.put("surfshark", new UtilitySpec("surfshark", new String[]{PKG_SURFSHARK}, "Surfshark VPN"));
+        utilCatalog.put("mxplayer", new UtilitySpec("mxplayer", new String[]{PKG_MXPLAYER_PRO, PKG_MXPLAYER}, "MX Player"));
+        utilCatalog.put("playstore", new UtilitySpec("playstore", new String[]{PKG_PLAYSTORE}, "Play Store"));
+    }
+
+    private void rebuildAppRows() {
+        dynamicBindings.clear();
+        heroRow.removeAllViews();
+        utilRow.removeAllViews();
+        firstHeroCard = null;
+
+        List<String> heroOrder = prefs.getHeroOrder();
+        for (int i = 0; i < heroOrder.size(); i++) {
+            HeroSpec spec = heroCatalog.get(heroOrder.get(i));
+            if (spec == null) continue;
+            float focalX = HERO_SLOT_FOCAL_X[Math.min(i, HERO_SLOT_FOCAL_X.length - 1)];
+            View card = buildHeroCard(spec, focalX);
+            if (firstHeroCard == null) firstHeroCard = card;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(248), 1f);
+            if (i > 0) lp.leftMargin = dp(20);
+            heroRow.addView(card, lp);
+        }
+
+        List<String> utilOrder = prefs.getUtilOrder();
+        Set<String> hidden = prefs.getHiddenUtils();
+        int visibleCount = 0;
+        for (String id : utilOrder) {
+            if (hidden.contains(id)) continue;
+            UtilitySpec spec = utilCatalog.get(id);
+            if (spec == null) continue;
+            View pill = buildUtilityPill(spec);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(54));
+            if (visibleCount > 0) lp.leftMargin = dp(12);
+            utilRow.addView(pill, lp);
+            visibleCount++;
+        }
+
+        View allAppsPill = buildAllAppsPill();
+        LinearLayout.LayoutParams allAppsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(54));
+        if (visibleCount > 0) allAppsLp.leftMargin = dp(12);
+        utilRow.addView(allAppsPill, allAppsLp);
+
+        refreshAppsAsync();
+    }
+
+    private void applyDisplayPrefs() {
+        backdrop.setGlowEnabled(prefs.isAmbientGlowEnabled());
+        vpnPill.setVisibility(prefs.isShowVpnPill() ? View.VISIBLE : View.GONE);
+        updateClock();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (allAppsDialog != null && allAppsDialog.isShowing()) {
+            allAppsDialog.dismiss();
+        }
+        if (settingsDialog != null && settingsDialog.isShowing()) {
+            settingsDialog.dismiss();
+        }
+        if (getCurrentFocus() == null && firstHeroCard != null) {
+            firstHeroCard.requestFocus();
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        registerVpnCallback();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updateClock();
+        scheduleNextClockTick();
+        weatherEffectView.setActive(true);
+        handler.removeCallbacks(weatherTicker);
+        if (!WeatherManager.isCacheFresh(prefs)) {
+            refreshWeatherAsync(false);
+        }
+        handler.postDelayed(weatherTicker, WEATHER_REFRESH_MS);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        handler.removeCallbacks(clockTicker);
+        handler.removeCallbacks(weatherTicker);
+        weatherEffectView.setActive(false);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        unregisterVpnCallback();
+    }
+
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        if (allAppsDialog != null && allAppsDialog.isShowing()) {
+            allAppsDialog.dismiss();
+        }
+        if (settingsDialog != null && settingsDialog.isShowing()) {
+            settingsDialog.dismiss();
+        }
+        unregisterPackageReceiver();
+        ioExecutor.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    private void registerPackageReceiver() {
+        if (packageReceiverRegistered) return;
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_PACKAGE_ADDED);
+        filter.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        filter.addAction(Intent.ACTION_PACKAGE_REPLACED);
+        filter.addDataScheme("package");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(packageReceiver, filter, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(packageReceiver, filter);
+        }
+        packageReceiverRegistered = true;
+    }
+
+    private void unregisterPackageReceiver() {
+        if (!packageReceiverRegistered) return;
+        try {
+            unregisterReceiver(packageReceiver);
+        } catch (Exception ignored) {
+        }
+        packageReceiverRegistered = false;
+    }
+
+    private void registerVpnCallback() {
+        if (vpnCallbackRegistered) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            activeVpnNetworks.clear();
+            Network active = cm.getActiveNetwork();
+            if (active != null) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    activeVpnNetworks.add(active);
+                }
+            }
+            updateVpnUi(!activeVpnNetworks.isEmpty());
+
+            NetworkRequest request = new NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build();
+            cm.registerNetworkCallback(request, vpnCallback);
+            vpnCallbackRegistered = true;
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void unregisterVpnCallback() {
+        if (!vpnCallbackRegistered) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                cm.unregisterNetworkCallback(vpnCallback);
+            }
+        } catch (Exception ignored) {
+        }
+        vpnCallbackRegistered = false;
+    }
+
+    private View buildTopBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setClipChildren(false);
+
+        // Left: Clock + Date + Weather
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.HORIZONTAL);
+        left.setGravity(Gravity.BOTTOM);
+
+        clockView = new TextView(this);
+        clockView.setTextColor(0xFFF8FAFC);
+        clockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30);
+        clockView.setTypeface(TF_LIGHT);
+        left.addView(clockView);
+
+        dateView = new TextView(this);
+        dateView.setTextColor(0x99CBD5E1);
+        dateView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        dateView.setLetterSpacing(0.10f);
+        dateView.setTypeface(TF_REGULAR);
+        LinearLayout.LayoutParams dateLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dateLp.leftMargin = dp(14);
+        dateLp.bottomMargin = dp(5);
+        left.addView(dateView, dateLp);
+
+        // Minimalist Weather Readout next to date
+        weatherBox = new LinearLayout(this);
+        weatherBox.setOrientation(LinearLayout.HORIZONTAL);
+        weatherBox.setGravity(Gravity.CENTER_VERTICAL);
+        weatherBox.setVisibility(View.GONE);
+
+        TextView dotSep = new TextView(this);
+        dotSep.setText("·");
+        dotSep.setTextColor(0x55CBD5E1);
+        dotSep.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sepLp.leftMargin = dp(14);
+        sepLp.rightMargin = dp(14);
+        weatherBox.addView(dotSep, sepLp);
+
+        weatherSymbolView = new TextView(this);
+        weatherSymbolView.setTextColor(0xFFE2E8F0);
+        weatherSymbolView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        weatherBox.addView(weatherSymbolView);
+
+        weatherTempView = new TextView(this);
+        weatherTempView.setTextColor(0xFFF8FAFC);
+        weatherTempView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        weatherTempView.setTypeface(TF_MEDIUM);
+        LinearLayout.LayoutParams tempLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tempLp.leftMargin = dp(6);
+        weatherBox.addView(weatherTempView, tempLp);
+
+        weatherDetailView = new TextView(this);
+        weatherDetailView.setTextColor(0x88CBD5E1);
+        weatherDetailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        weatherDetailView.setTypeface(TF_REGULAR);
+        weatherDetailView.setSingleLine(true);
+        weatherDetailView.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams detLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        detLp.leftMargin = dp(8);
+        weatherBox.addView(weatherDetailView, detLp);
+
+        LinearLayout.LayoutParams wbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wbLp.bottomMargin = dp(4);
+        left.addView(weatherBox, wbLp);
+
+        bar.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        // Right: VPN Pill + Customize Pill + Settings Pill
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.HORIZONTAL);
+        right.setGravity(Gravity.CENTER_VERTICAL);
+        right.setClipChildren(false);
+
+        vpnPill = buildVpnPill();
+        right.addView(vpnPill, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)));
+
+        View customizePill = buildTopActionPill("Customize", this::showLauncherSettingsDialog, 0.84f);
+        LinearLayout.LayoutParams custLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        custLp.leftMargin = dp(10);
+        right.addView(customizePill, custLp);
+
+        View settingsPill = buildTopActionPill("Settings", () -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS));
+            } catch (Exception e) {
+                Toast.makeText(this, "Could not open Settings", Toast.LENGTH_SHORT).show();
+            }
+        }, 0.92f);
+        LinearLayout.LayoutParams setLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        setLp.leftMargin = dp(10);
+        right.addView(settingsPill, setLp);
+
+        bar.addView(right, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return bar;
+    }
+
+    private View buildVpnPill() {
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(dp(14), 0, dp(14), 0);
+        pill.setFocusable(true);
+        pill.setClickable(true);
+
+        vpnDot = new TextView(this);
+        vpnDot.setText("●");
+        vpnDot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        pill.addView(vpnDot);
+
+        vpnLabel = new TextView(this);
+        vpnLabel.setText("VPN OFF");
+        vpnLabel.setTextColor(0xFFE2E8F0);
+        vpnLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        vpnLabel.setTypeface(TF_MEDIUM);
+        LinearLayout.LayoutParams lblLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lblLp.leftMargin = dp(7);
+        pill.addView(vpnLabel, lblLp);
+
+        vpnPillBg = createPillBackground();
+        updatePillBackground(vpnPillBg, false, 0xFF334155);
+        pill.setBackground(vpnPillBg);
+
+        pill.setOnFocusChangeListener((v, hasFocus) -> {
+            updatePillBackground(vpnPillBg, hasFocus, vpnActive ? 0xFF34D399 : 0xFFF87171);
+            animateScale(v, hasFocus ? 1.06f : 1.0f);
+            if (hasFocus) {
+                backdrop.animateTo(vpnActive ? 0xFF0F766E : 0xFF334155, 0.76f);
+            }
+        });
+        pill.setOnClickListener(v -> launchPackage(PKG_SURFSHARK, "Surfshark VPN"));
+        return pill;
+    }
+
+    private View buildTopActionPill(String label, Runnable action, float focalX) {
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(0xFFE2E8F0);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTypeface(TF_MEDIUM);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(16), 0, dp(16), 0);
+        tv.setFocusable(true);
+        tv.setClickable(true);
+
+        GradientDrawable pillBg = createPillBackground();
+        updatePillBackground(pillBg, false, 0xFF94A3B8);
+        tv.setBackground(pillBg);
+
+        tv.setOnFocusChangeListener((v, hasFocus) -> {
+            updatePillBackground(pillBg, hasFocus, 0xFFE2E8F0);
+            tv.setTextColor(hasFocus ? 0xFFFFFFFF : 0xFFCBD5E1);
+            animateScale(v, hasFocus ? 1.06f : 1.0f);
+            if (hasFocus) backdrop.animateTo(0xFF334155, focalX);
+        });
+        tv.setOnClickListener(v -> action.run());
+        return tv;
+    }
+
+    private View buildHeroCard(HeroSpec spec, float focalX) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(24), dp(22), dp(24), dp(22));
+        card.setFocusable(true);
+        card.setClickable(true);
+        card.setElevation(dp(4));
+
+        // Top row: App icon + subtle category badge
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView iconView = new ImageView(this);
+        iconView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        FrameLayout iconWrap = new FrameLayout(this);
+        GradientDrawable iconBg = new GradientDrawable();
+        iconBg.setColor(0x28FFFFFF);
+        iconBg.setCornerRadius(dp(14));
+        iconWrap.setBackground(iconBg);
+        iconWrap.setPadding(dp(8), dp(8), dp(8), dp(8));
+        iconWrap.addView(iconView, new FrameLayout.LayoutParams(dp(40), dp(40)));
+        topRow.addView(iconWrap, new LinearLayout.LayoutParams(dp(56), dp(56)));
+
+        topRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        TextView badge = new TextView(this);
+        badge.setText(spec.badge);
+        badge.setTextColor(spec.accent);
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        badge.setLetterSpacing(0.14f);
+        badge.setTypeface(TF_MEDIUM_BOLD);
+        badge.setPadding(dp(10), dp(5), dp(10), dp(5));
+        GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setColor(Color.argb(38, Color.red(spec.accent), Color.green(spec.accent), Color.blue(spec.accent)));
+        badgeBg.setCornerRadius(dp(99));
+        badge.setBackground(badgeBg);
+        topRow.addView(badge);
+
+        card.addView(topRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Flexible middle spacer
+        card.addView(new View(this), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Title
+        TextView title = new TextView(this);
+        title.setText(spec.title);
+        title.setTextColor(0xFFF8FAFC);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 27);
+        title.setTypeface(TF_MEDIUM);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(title);
+
+        DynamicBinding binding = new DynamicBinding(spec.candidatePkgs, spec.title, false, card, title, iconView);
+        dynamicBindings.add(binding);
+
+        // Subtitle
+        TextView subtitle = new TextView(this);
+        subtitle.setText(spec.subtitle);
+        subtitle.setTextColor(0xB3CBD5E1);
+        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        subtitle.setSingleLine(true);
+        subtitle.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = dp(4);
+        subLp.bottomMargin = dp(16);
+        card.addView(subtitle, subLp);
+
+        // Bottom CTA pill
+        TextView cta = new TextView(this);
+        cta.setText("Open  →");
+        cta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        cta.setTypeface(TF_MEDIUM);
+        cta.setPadding(dp(14), dp(7), dp(14), dp(7));
+        card.addView(cta, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        GradientDrawable bgUnfocused = createHeroBackground(spec, false);
+        GradientDrawable bgFocused = createHeroBackground(spec, true);
+        GradientDrawable ctaUnfocused = createCtaBackground(false);
+        GradientDrawable ctaFocused = createCtaBackground(true);
+
+        card.setBackground(bgUnfocused);
+        cta.setBackground(ctaUnfocused);
+        cta.setTextColor(0xB3E2E8F0);
+
+        card.setOnFocusChangeListener((v, hasFocus) -> {
+            card.setBackground(hasFocus ? bgFocused : bgUnfocused);
+            cta.setBackground(hasFocus ? ctaFocused : ctaUnfocused);
+            cta.setTextColor(hasFocus ? 0xFF090B12 : 0xB3E2E8F0);
+            animateScale(v, hasFocus ? 1.055f : 1.0f);
+            v.setElevation(hasFocus ? dp(18) : dp(4));
+            if (hasFocus) {
+                backdrop.animateTo(spec.aura, focalX);
+            }
+        });
+
+        card.setOnClickListener(v -> launchPackage(binding.resolvedPkg, spec.title));
+        card.setOnLongClickListener(v -> {
+            openAppInfo(binding.resolvedPkg);
+            return true;
+        });
+
+        return card;
+    }
+
+    private GradientDrawable createHeroBackground(HeroSpec spec, boolean focused) {
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{
+                        focused ? lighten(spec.gradTop, 1.35f) : spec.gradTop,
+                        focused ? lighten(spec.gradBottom, 1.25f) : spec.gradBottom
+                });
+        bg.setCornerRadius(dp(22));
+        bg.setStroke(focused ? dp(2) : dp(1), focused ? spec.accent : 0x22FFFFFF);
+        return bg;
+    }
+
+    private GradientDrawable createCtaBackground(boolean focused) {
+        GradientDrawable ctaBg = new GradientDrawable();
+        ctaBg.setCornerRadius(dp(99));
+        ctaBg.setColor(focused ? 0xFFF8FAFC : 0x1AFFFFFF);
+        return ctaBg;
+    }
+
+    private View buildUtilityPill(UtilitySpec spec) {
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(dp(14), 0, dp(18), 0);
+        pill.setFocusable(true);
+        pill.setClickable(true);
+
+        ImageView icon = new ImageView(this);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        pill.addView(icon, new LinearLayout.LayoutParams(dp(30), dp(30)));
+
+        TextView label = new TextView(this);
+        label.setText(spec.label);
+        label.setTextColor(0xCCCBD5E1);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        label.setTypeface(TF_MEDIUM);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(12);
+        pill.addView(label, lp);
+
+        DynamicBinding binding = new DynamicBinding(spec.candidatePkgs, spec.label, true, pill, label, icon);
+        dynamicBindings.add(binding);
+
+        GradientDrawable pillBg = createPillBackground();
+        updatePillBackground(pillBg, false, 0xFF94A3B8);
+        pill.setBackground(pillBg);
+
+        pill.setOnFocusChangeListener((v, hasFocus) -> {
+            updatePillBackground(pillBg, hasFocus, 0xFFE2E8F0);
+            label.setTextColor(hasFocus ? 0xFFFFFFFF : 0xCCCBD5E1);
+            animateScale(v, hasFocus ? 1.06f : 1.0f);
+            if (hasFocus) {
+                backdrop.animateTo(0xFF334155, 0.50f);
+            }
+        });
+        pill.setOnClickListener(v -> launchPackage(binding.resolvedPkg, spec.label));
+        pill.setOnLongClickListener(v -> {
+            openAppInfo(binding.resolvedPkg);
+            return true;
+        });
+
+        return pill;
+    }
+
+    private View buildAllAppsPill() {
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(dp(14), 0, dp(18), 0);
+        pill.setFocusable(true);
+        pill.setClickable(true);
+
+        ImageView icon = new ImageView(this);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        icon.setImageResource(R.drawable.ic_apps_grid);
+        pill.addView(icon, new LinearLayout.LayoutParams(dp(26), dp(26)));
+
+        TextView label = new TextView(this);
+        label.setText("All Apps");
+        label.setTextColor(0xCCCBD5E1);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        label.setTypeface(TF_MEDIUM);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(12);
+        pill.addView(label, lp);
+
+        GradientDrawable pillBg = createPillBackground();
+        updatePillBackground(pillBg, false, 0xFF94A3B8);
+        pill.setBackground(pillBg);
+
+        pill.setOnFocusChangeListener((v, hasFocus) -> {
+            updatePillBackground(pillBg, hasFocus, 0xFF6C8CFF);
+            label.setTextColor(hasFocus ? 0xFFFFFFFF : 0xCCCBD5E1);
+            animateScale(v, hasFocus ? 1.06f : 1.0f);
+            if (hasFocus) {
+                backdrop.animateTo(0xFF4F46E5, 0.72f);
+            }
+        });
+        pill.setOnClickListener(v -> showAllAppsDialog());
+
+        return pill;
+    }
+
+    private void showAllAppsDialog() {
+        if (allAppsDialog != null && allAppsDialog.isShowing()) {
+            return;
+        }
+        allAppsDialog = new AllAppsDialog(this, ioExecutor, this::launchPackage, this::openAppInfo);
+        allAppsDialog.show();
+    }
+
+    private void showLauncherSettingsDialog() {
+        if (settingsDialog != null && settingsDialog.isShowing()) {
+            return;
+        }
+        Map<String, String> heroNames = new HashMap<>();
+        for (HeroSpec h : heroCatalog.values()) heroNames.put(h.id, h.title);
+        Map<String, String> utilNames = new HashMap<>();
+        for (UtilitySpec u : utilCatalog.values()) utilNames.put(u.id, u.label);
+
+        settingsDialog = new LauncherSettingsDialog(this, prefs, heroNames, utilNames,
+                new LauncherSettingsDialog.SettingsChangeListener() {
+                    @Override
+                    public void onLayoutPrefsChanged() {
+                        rebuildAppRows();
+                    }
+
+                    @Override
+                    public void onWeatherPrefsChanged(boolean forceLocationRefresh) {
+                        applyWeatherUi();
+                        if (prefs.isShowWeather()) {
+                            refreshWeatherAsync(forceLocationRefresh);
+                        }
+                    }
+
+                    @Override
+                    public void onDisplayPrefsChanged() {
+                        applyDisplayPrefs();
+                    }
+                });
+        settingsDialog.show();
+    }
+
+    private void refreshWeatherAsync(boolean forceLocationRefresh) {
+        if (!prefs.isShowWeather()) return;
+        ioExecutor.execute(() -> {
+            WeatherManager.WeatherData data = WeatherManager.fetchBlocking(prefs, forceLocationRefresh);
+            if (data != null) {
+                handler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    currentWeather = data;
+                    applyWeatherUi();
+                });
+            }
+        });
+    }
+
+    private void applyWeatherUi() {
+        boolean show = prefs.isShowWeather();
+        if (!show || currentWeather == null) {
+            weatherBox.setVisibility(View.GONE);
+            weatherEffectView.setEffectEnabled(false);
+            return;
+        }
+
+        weatherBox.setVisibility(View.VISIBLE);
+        weatherSymbolView.setText(currentWeather.getSymbol());
+        weatherTempView.setText(currentWeather.formatTemp(prefs.isUseFahrenheit()));
+        String detail = currentWeather.getLabel();
+        if (!TextUtils.isEmpty(currentWeather.city)) {
+            detail = detail + " · " + currentWeather.city;
+        }
+        weatherDetailView.setText(detail);
+
+        boolean effects = prefs.isWeatherEffectsEnabled();
+        weatherEffectView.setEffectEnabled(effects);
+        if (effects) {
+            weatherEffectView.setWeather(currentWeather.condition, currentWeather.windy);
+        }
+    }
+
+    private GradientDrawable createPillBackground() {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(99));
+        return bg;
+    }
+
+    private void updatePillBackground(GradientDrawable bg, boolean focused, int strokeColor) {
+        bg.setColor(focused ? 0x33FFFFFF : 0x16FFFFFF);
+        bg.setStroke(focused ? dp(2) : dp(1), focused ? strokeColor : 0x22FFFFFF);
+    }
+
+    private void animateScale(View v, float target) {
+        v.animate()
+                .scaleX(target)
+                .scaleY(target)
+                .setDuration(150)
+                .setInterpolator(scaleInterpolator)
+                .start();
+    }
+
+    private void updateClock() {
+        Locale locale = Locale.getDefault();
+        int clockMode = prefs.getClockMode();
+        boolean is24Hour = (clockMode == LauncherPrefs.CLOCK_24H)
+                || (clockMode == LauncherPrefs.CLOCK_AUTO && DateFormat.is24HourFormat(this));
+        if (timeFmt == null || !locale.equals(cachedLocale) || is24Hour != cached24Hour) {
+            cachedLocale = locale;
+            cached24Hour = is24Hour;
+            timeFmt = new SimpleDateFormat(is24Hour ? "HH:mm" : "h:mm a", locale);
+            dateFmt = new SimpleDateFormat("EEE, MMM d", locale);
+        }
+        Date now = new Date();
+        clockView.setText(timeFmt.format(now));
+        dateView.setText(dateFmt.format(now).toUpperCase(locale));
+    }
+
+    private void scheduleNextClockTick() {
+        handler.removeCallbacks(clockTicker);
+        long delayMs = 60000L - (System.currentTimeMillis() % 60000L) + 50L;
+        handler.postDelayed(clockTicker, delayMs);
+    }
+
+    private void updateVpnUi(boolean active) {
+        vpnActive = active;
+        vpnDot.setTextColor(active ? 0xFF34D399 : 0xFFF87171);
+        vpnLabel.setText(active ? "VPN ON" : "VPN OFF");
+        updatePillBackground(vpnPillBg, vpnPill.hasFocus(), active ? 0xFF34D399 : 0xFFF87171);
+    }
+
+    private void refreshAppsAsync() {
+        final List<DynamicBinding> snapshot = new ArrayList<>(dynamicBindings);
+        final boolean hideMissing = prefs.isHideUninstalled();
+        ioExecutor.execute(() -> {
+            PackageManager pm = getPackageManager();
+            List<ResolvedAppInfo> results = new ArrayList<>(snapshot.size());
+            for (DynamicBinding b : snapshot) {
+                String resolvedPkg = b.candidatePkgs[0];
+                boolean installed = false;
+                for (String candidate : b.candidatePkgs) {
+                    try {
+                        pm.getPackageInfo(candidate, 0);
+                        resolvedPkg = candidate;
+                        installed = true;
+                        break;
+                    } catch (Exception ignored) {
+                    }
+                }
+                String label = b.fallbackLabel;
+                Drawable icon = null;
+                if (installed) {
+                    try {
+                        CharSequence cs = pm.getApplicationLabel(pm.getApplicationInfo(resolvedPkg, 0));
+                        if (cs != null && cs.length() > 0) {
+                            label = cs.toString();
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    try {
+                        icon = pm.getApplicationIcon(resolvedPkg);
+                    } catch (Exception ignored) {
+                    }
+                }
+                results.add(new ResolvedAppInfo(b, resolvedPkg, installed, label, icon));
+            }
+            handler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                for (ResolvedAppInfo r : results) {
+                    r.binding.resolvedPkg = r.resolvedPkg;
+                    r.binding.labelView.setText(r.label);
+                    r.binding.iconView.setImageDrawable(r.icon);
+                    if (r.binding.isUtility && hideMissing && !r.installed) {
+                        r.binding.containerView.setVisibility(View.GONE);
+                    } else {
+                        r.binding.containerView.setVisibility(View.VISIBLE);
+                        r.binding.containerView.setAlpha(r.installed ? 1.0f : 0.45f);
+                    }
+                }
+            });
+        });
+    }
+
+    void launchPackage(String pkg, String name) {
+        PackageManager pm = getPackageManager();
+        Intent intent = pm.getLeanbackLaunchIntentForPackage(pkg);
+        if (intent == null) {
+            intent = pm.getLaunchIntentForPackage(pkg);
+        }
+        if (intent != null) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                startActivity(intent);
+            } catch (Exception e) {
+                Toast.makeText(this, "Could not launch " + name, Toast.LENGTH_SHORT).show();
+            }
+        } else {
+            Toast.makeText(this, name + " is not installed", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    void openAppInfo(String pkg) {
+        try {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", pkg, null));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static int lighten(int color, float factor) {
+        int r = Math.min(255, (int) (Color.red(color) * factor));
+        int g = Math.min(255, (int) (Color.green(color) * factor));
+        int b = Math.min(255, (int) (Color.blue(color) * factor));
+        return Color.rgb(r, g, b);
+    }
+
+    private int dp(int value) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
+    }
+}

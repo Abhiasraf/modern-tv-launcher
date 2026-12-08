@@ -1,0 +1,528 @@
+package com.asraf.launcher;
+
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * D-pad friendly OLED settings overlay for rearranging cards/apps, weather, and display preferences.
+ */
+public class LauncherSettingsDialog extends Dialog {
+
+    public interface SettingsChangeListener {
+        void onLayoutPrefsChanged();
+        void onWeatherPrefsChanged(boolean forceLocationRefresh);
+        void onDisplayPrefsChanged();
+    }
+
+    private static final Typeface TF_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    private static final Typeface TF_REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
+
+    private final LauncherPrefs prefs;
+    private final Map<String, String> heroLabels;
+    private final Map<String, String> utilLabels;
+    private final SettingsChangeListener listener;
+
+    private LinearLayout heroOrderContainer;
+    private LinearLayout utilOrderContainer;
+    private TextView cityValueView;
+
+    public LauncherSettingsDialog(Context context, LauncherPrefs prefs,
+                                  Map<String, String> heroLabels,
+                                  Map<String, String> utilLabels,
+                                  SettingsChangeListener listener) {
+        super(context, android.R.style.Theme_DeviceDefault_NoActionBar);
+        this.prefs = prefs;
+        this.heroLabels = heroLabels;
+        this.utilLabels = utilLabels;
+        this.listener = listener;
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout root = new LinearLayout(getContext());
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(0xEE06070B);
+        root.setPadding(dp(56), dp(32), dp(56), dp(28));
+
+        // Header
+        LinearLayout header = new LinearLayout(getContext());
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView title = new TextView(getContext());
+        title.setText("LAUNCHER SETTINGS");
+        title.setTextColor(0xFFF8FAFC);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        title.setLetterSpacing(0.14f);
+        title.setTypeface(TF_MEDIUM);
+        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView hint = new TextView(getContext());
+        hint.setText("Changes apply immediately  ·  Back to close");
+        hint.setTextColor(0x88CBD5E1);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        hint.setTypeface(TF_REGULAR);
+        header.addView(hint);
+
+        LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        headerLp.bottomMargin = dp(20);
+        root.addView(header, headerLp);
+
+        ScrollView scroll = new ScrollView(getContext());
+        scroll.setVerticalScrollBarEnabled(false);
+
+        LinearLayout body = new LinearLayout(getContext());
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, dp(4), 0, dp(24));
+
+        // --- Section 1: Rearrange Watch Now Cards ---
+        body.addView(buildSectionTitle("WATCH NOW ORDER"));
+        heroOrderContainer = new LinearLayout(getContext());
+        heroOrderContainer.setOrientation(LinearLayout.VERTICAL);
+        body.addView(heroOrderContainer);
+        rebuildHeroOrderList(null);
+
+        // --- Section 2: Rearrange & Toggle More Apps ---
+        body.addView(buildSectionTitle("MORE APPS ORDER & VISIBILITY"));
+        utilOrderContainer = new LinearLayout(getContext());
+        utilOrderContainer.setOrientation(LinearLayout.VERTICAL);
+        body.addView(utilOrderContainer);
+        rebuildUtilOrderList(null);
+
+        // --- Section 3: Weather ---
+        body.addView(buildSectionTitle("WEATHER"));
+        body.addView(buildToggleRow("Show Weather", "Display current temperature & condition in top bar",
+                prefs.isShowWeather(), checked -> {
+                    prefs.setShowWeather(checked);
+                    listener.onWeatherPrefsChanged(false);
+                }));
+        body.addView(buildToggleRow("Ambient Weather Hints", "Subtle rain, snow, clouds, sun & wind effects",
+                prefs.isWeatherEffectsEnabled(), checked -> {
+                    prefs.setWeatherEffectsEnabled(checked);
+                    listener.onWeatherPrefsChanged(false);
+                }));
+        body.addView(buildChoiceRow("Temperature Unit", "Switch between Fahrenheit and Celsius",
+                prefs.isUseFahrenheit() ? "°F" : "°C", valueView -> {
+                    boolean next = !prefs.isUseFahrenheit();
+                    prefs.setUseFahrenheit(next);
+                    valueView.setText(next ? "°F" : "°C");
+                    listener.onWeatherPrefsChanged(false);
+                }));
+        body.addView(buildCityRow());
+
+        // --- Section 4: Display & Interface ---
+        body.addView(buildSectionTitle("DISPLAY & INTERFACE"));
+        body.addView(buildToggleRow("Ambient Focus Glow", "Color aura behind the focused card (off = pure OLED black)",
+                prefs.isAmbientGlowEnabled(), checked -> {
+                    prefs.setAmbientGlowEnabled(checked);
+                    listener.onDisplayPrefsChanged();
+                }));
+        body.addView(buildChoiceRow("Clock Format", "Follow system setting, 12-hour, or 24-hour",
+                clockModeLabel(prefs.getClockMode()), valueView -> {
+                    int next = (prefs.getClockMode() + 1) % 3;
+                    prefs.setClockMode(next);
+                    valueView.setText(clockModeLabel(next));
+                    listener.onDisplayPrefsChanged();
+                }));
+        body.addView(buildToggleRow("Show VPN Status Pill", "Live Surfshark VPN indicator in top bar",
+                prefs.isShowVpnPill(), checked -> {
+                    prefs.setShowVpnPill(checked);
+                    listener.onDisplayPrefsChanged();
+                }));
+        body.addView(buildToggleRow("Hide Uninstalled Apps", "Hide missing More Apps pills instead of dimming them",
+                prefs.isHideUninstalled(), checked -> {
+                    prefs.setHideUninstalled(checked);
+                    listener.onLayoutPrefsChanged();
+                }));
+
+        // --- Section 5: Reset ---
+        body.addView(buildSectionTitle("RESET"));
+        body.addView(buildActionRow("Reset All Settings to Defaults", "Restore original order, weather & display options",
+                "Reset", () -> {
+                    prefs.resetDefaults();
+                    listener.onLayoutPrefsChanged();
+                    listener.onDisplayPrefsChanged();
+                    listener.onWeatherPrefsChanged(true);
+                    dismiss();
+                }));
+
+        scroll.addView(body, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        setContentView(root);
+
+        Window window = getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT);
+        }
+
+        // Focus first interactive item
+        body.post(() -> {
+            View first = heroOrderContainer.getChildCount() > 0 ? heroOrderContainer.getChildAt(0) : null;
+            if (first != null) first.requestFocus();
+        });
+    }
+
+    private void rebuildHeroOrderList(String focusId) {
+        heroOrderContainer.removeAllViews();
+        List<String> order = prefs.getHeroOrder();
+        for (int i = 0; i < order.size(); i++) {
+            final int idx = i;
+            final String id = order.get(i);
+            String label = heroLabels.containsKey(id) ? heroLabels.get(id) : id;
+
+            LinearLayout row = buildRowContainer();
+
+            TextView name = new TextView(getContext());
+            name.setText((i + 1) + ".  " + label);
+            name.setTextColor(0xFFF8FAFC);
+            name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            name.setTypeface(TF_MEDIUM);
+            row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            View leftBtn = buildSmallChip("◀  Left", i > 0, () -> {
+                if (idx > 0) {
+                    Collections.swap(order, idx, idx - 1);
+                    prefs.setHeroOrder(order);
+                    listener.onLayoutPrefsChanged();
+                    rebuildHeroOrderList(id);
+                }
+            });
+            row.addView(leftBtn);
+
+            View rightBtn = buildSmallChip("Right  ▶", i < order.size() - 1, () -> {
+                if (idx < order.size() - 1) {
+                    Collections.swap(order, idx, idx + 1);
+                    prefs.setHeroOrder(order);
+                    listener.onLayoutPrefsChanged();
+                    rebuildHeroOrderList(id);
+                }
+            });
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+            rLp.leftMargin = dp(8);
+            row.addView(rightBtn, rLp);
+
+            heroOrderContainer.addView(row, rowMarginLp());
+
+            if (id.equals(focusId)) {
+                View target = (idx > 0) ? leftBtn : rightBtn;
+                target.post(target::requestFocus);
+            }
+        }
+    }
+
+    private void rebuildUtilOrderList(String focusId) {
+        utilOrderContainer.removeAllViews();
+        List<String> order = prefs.getUtilOrder();
+        for (int i = 0; i < order.size(); i++) {
+            final int idx = i;
+            final String id = order.get(i);
+            String label = utilLabels.containsKey(id) ? utilLabels.get(id) : id;
+            boolean hidden = prefs.isUtilHidden(id);
+
+            LinearLayout row = buildRowContainer();
+
+            TextView name = new TextView(getContext());
+            name.setText((i + 1) + ".  " + label);
+            name.setTextColor(hidden ? 0x66CBD5E1 : 0xFFF8FAFC);
+            name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            name.setTypeface(TF_MEDIUM);
+            row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            View leftBtn = buildSmallChip("◀", i > 0, () -> {
+                if (idx > 0) {
+                    Collections.swap(order, idx, idx - 1);
+                    prefs.setUtilOrder(order);
+                    listener.onLayoutPrefsChanged();
+                    rebuildUtilOrderList(id);
+                }
+            });
+            row.addView(leftBtn);
+
+            View rightBtn = buildSmallChip("▶", i < order.size() - 1, () -> {
+                if (idx < order.size() - 1) {
+                    Collections.swap(order, idx, idx + 1);
+                    prefs.setUtilOrder(order);
+                    listener.onLayoutPrefsChanged();
+                    rebuildUtilOrderList(id);
+                }
+            });
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+            rLp.leftMargin = dp(8);
+            row.addView(rightBtn, rLp);
+
+            View visBtn = buildSmallChip(hidden ? "Hidden" : "Shown", true, () -> {
+                prefs.setUtilHidden(id, !hidden);
+                listener.onLayoutPrefsChanged();
+                rebuildUtilOrderList(id);
+            });
+            LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+            vLp.leftMargin = dp(8);
+            row.addView(visBtn, vLp);
+
+            utilOrderContainer.addView(row, rowMarginLp());
+
+            if (id.equals(focusId)) {
+                visBtn.post(visBtn::requestFocus);
+            }
+        }
+    }
+
+    private View buildCityRow() {
+        LinearLayout row = buildRowContainer();
+
+        LinearLayout textCol = new LinearLayout(getContext());
+        textCol.setOrientation(LinearLayout.VERTICAL);
+
+        TextView title = new TextView(getContext());
+        title.setText("Weather Location");
+        title.setTextColor(0xFFF8FAFC);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        title.setTypeface(TF_MEDIUM);
+        textCol.addView(title);
+
+        cityValueView = new TextView(getContext());
+        cityValueView.setText(describeCity());
+        cityValueView.setTextColor(0x88CBD5E1);
+        cityValueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        cityValueView.setTypeface(TF_REGULAR);
+        textCol.addView(cityValueView);
+
+        row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        View setCityBtn = buildSmallChip("Set City", true, this::promptCustomCity);
+        row.addView(setCityBtn);
+
+        View autoBtn = buildSmallChip("Auto IP", true, () -> {
+            prefs.setCustomCity("");
+            prefs.clearSavedLocation();
+            cityValueView.setText("Auto (refreshing…)");
+            listener.onWeatherPrefsChanged(true);
+        });
+        LinearLayout.LayoutParams autoLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+        autoLp.leftMargin = dp(8);
+        row.addView(autoBtn, autoLp);
+
+        row.setLayoutParams(rowMarginLp());
+        return row;
+    }
+
+    private String describeCity() {
+        String custom = prefs.getCustomCity();
+        String resolved = prefs.getResolvedCity();
+        if (!TextUtils.isEmpty(custom)) {
+            return "Custom: " + (TextUtils.isEmpty(resolved) ? custom : resolved);
+        }
+        return TextUtils.isEmpty(resolved) ? "Auto (IP-based)" : "Auto: " + resolved;
+    }
+
+    private void promptCustomCity() {
+        EditText input = new EditText(getContext());
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        input.setHint("e.g. New York, London, Toronto");
+        input.setText(prefs.getCustomCity());
+        input.setSelection(input.getText().length());
+
+        new AlertDialog.Builder(getContext())
+                .setTitle("Weather City")
+                .setMessage("Enter a city name (useful if VPN changes your IP location):")
+                .setView(input)
+                .setPositiveButton("Save", (d, w) -> {
+                    String city = input.getText().toString().trim();
+                    prefs.setCustomCity(city);
+                    if (cityValueView != null) {
+                        cityValueView.setText(TextUtils.isEmpty(city) ? "Auto (refreshing…)" : "Custom: " + city);
+                    }
+                    listener.onWeatherPrefsChanged(true);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private interface ToggleCallback {
+        void onToggle(boolean checked);
+    }
+
+    private interface ChoiceCallback {
+        void onClick(TextView valueView);
+    }
+
+    private View buildToggleRow(String titleText, String subtitleText, boolean initial, ToggleCallback cb) {
+        final boolean[] state = new boolean[]{initial};
+        return buildChoiceRow(titleText, subtitleText, initial ? "ON" : "OFF", valueView -> {
+            state[0] = !state[0];
+            valueView.setText(state[0] ? "ON" : "OFF");
+            valueView.setTextColor(state[0] ? 0xFF34D399 : 0xFF94A3B8);
+            cb.onToggle(state[0]);
+        }, initial ? 0xFF34D399 : 0xFF94A3B8);
+    }
+
+    private View buildChoiceRow(String titleText, String subtitleText, String initialVal, ChoiceCallback cb) {
+        return buildChoiceRow(titleText, subtitleText, initialVal, cb, 0xFF6C8CFF);
+    }
+
+    private View buildChoiceRow(String titleText, String subtitleText, String initialVal,
+                                ChoiceCallback cb, int valColor) {
+        LinearLayout row = buildRowContainer();
+        row.setFocusable(true);
+        row.setClickable(true);
+
+        GradientDrawable bg = createRowBg(false);
+        row.setBackground(bg);
+
+        LinearLayout textCol = new LinearLayout(getContext());
+        textCol.setOrientation(LinearLayout.VERTICAL);
+
+        TextView title = new TextView(getContext());
+        title.setText(titleText);
+        title.setTextColor(0xFFF8FAFC);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        title.setTypeface(TF_MEDIUM);
+        textCol.addView(title);
+
+        TextView sub = new TextView(getContext());
+        sub.setText(subtitleText);
+        sub.setTextColor(0x88CBD5E1);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        sub.setTypeface(TF_REGULAR);
+        textCol.addView(sub);
+
+        row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView val = new TextView(getContext());
+        val.setText(initialVal);
+        val.setTextColor(valColor);
+        val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        val.setTypeface(TF_MEDIUM);
+        val.setPadding(dp(12), dp(6), dp(12), dp(6));
+        row.addView(val);
+
+        row.setOnFocusChangeListener((v, hasFocus) -> {
+            bg.setColor(hasFocus ? 0x28FFFFFF : 0x12FFFFFF);
+            bg.setStroke(hasFocus ? dp(2) : dp(1), hasFocus ? 0xFF6C8CFF : 0x1FFFFFFF);
+        });
+        row.setOnClickListener(v -> cb.onClick(val));
+        row.setLayoutParams(rowMarginLp());
+        return row;
+    }
+
+    private View buildActionRow(String titleText, String subtitleText, String actionLabel, Runnable action) {
+        return buildChoiceRow(titleText, subtitleText, actionLabel, v -> action.run(), 0xFFF87171);
+    }
+
+    private View buildSmallChip(String text, boolean enabled, Runnable onClick) {
+        TextView chip = new TextView(getContext());
+        chip.setText(text);
+        chip.setTextColor(enabled ? 0xFFE2E8F0 : 0x44CBD5E1);
+        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        chip.setTypeface(TF_MEDIUM);
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(dp(14), 0, dp(14), 0);
+        chip.setFocusable(enabled);
+        chip.setClickable(enabled);
+        chip.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(99));
+        bg.setColor(enabled ? 0x1CFFFFFF : 0x0AFFFFFF);
+        bg.setStroke(dp(1), enabled ? 0x26FFFFFF : 0x10FFFFFF);
+        chip.setBackground(bg);
+
+        if (enabled) {
+            chip.setOnFocusChangeListener((v, hasFocus) -> {
+                bg.setColor(hasFocus ? 0x38FFFFFF : 0x1CFFFFFF);
+                bg.setStroke(hasFocus ? dp(2) : dp(1), hasFocus ? 0xFF6C8CFF : 0x26FFFFFF);
+                chip.setTextColor(hasFocus ? 0xFFFFFFFF : 0xFFE2E8F0);
+            });
+            chip.setOnClickListener(v -> onClick.run());
+        }
+        return chip;
+    }
+
+    private TextView buildSectionTitle(String text) {
+        TextView tv = new TextView(getContext());
+        tv.setText(text);
+        tv.setTextColor(0x996C8CFF);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tv.setLetterSpacing(0.18f);
+        tv.setTypeface(TF_MEDIUM);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(18);
+        lp.bottomMargin = dp(8);
+        lp.leftMargin = dp(4);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
+    private LinearLayout buildRowContainer() {
+        LinearLayout row = new LinearLayout(getContext());
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(18), dp(12), dp(18), dp(12));
+        row.setBackground(createRowBg(false));
+        return row;
+    }
+
+    private GradientDrawable createRowBg(boolean focused) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(14));
+        bg.setColor(focused ? 0x28FFFFFF : 0x12FFFFFF);
+        bg.setStroke(focused ? dp(2) : dp(1), focused ? 0xFF6C8CFF : 0x1FFFFFFF);
+        return bg;
+    }
+
+    private LinearLayout.LayoutParams rowMarginLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(8);
+        return lp;
+    }
+
+    private static String clockModeLabel(int mode) {
+        switch (mode) {
+            case LauncherPrefs.CLOCK_12H: return "12-Hour";
+            case LauncherPrefs.CLOCK_24H: return "24-Hour";
+            default: return "Auto";
+        }
+    }
+
+    private int dp(int value) {
+        return Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, value, getContext().getResources().getDisplayMetrics()));
+    }
+}
