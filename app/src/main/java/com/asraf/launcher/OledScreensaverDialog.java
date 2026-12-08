@@ -38,14 +38,38 @@ public class OledScreensaverDialog extends Dialog {
 
     private final LauncherPrefs prefs;
     private final WeatherManager.WeatherData weather;
+    private final boolean ambientMode;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Random random = new Random();
 
     private FrameLayout root;
+    private AmbientBackdropView ambientBackdrop;
+    private WeatherEffectView weatherEffectView;
     private LinearLayout clockBlock;
     private TextView timeView;
     private TextView dateView;
     private TextView weatherView;
+    private int auraIndex = 0;
+
+    private static final int[] AMBIENT_AURAS = new int[]{
+            0xFF312E81, // Deep Indigo
+            0xFF0F766E, // Ocean Teal
+            0xFF581C87, // Twilight Plum
+            0xFF1E3A8A, // Midnight Blue
+            0xFF7C2D12  // Warm Dusk
+    };
+
+    private final Runnable auraRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (ambientBackdrop != null) {
+                auraIndex = (auraIndex + 1) % AMBIENT_AURAS.length;
+                float fx = 0.25f + random.nextFloat() * 0.50f;
+                ambientBackdrop.animateTo(AMBIENT_AURAS[auraIndex], fx);
+                handler.postDelayed(this, 12000L);
+            }
+        }
+    };
 
     private final Runnable tickRunnable = new Runnable() {
         @Override
@@ -64,10 +88,12 @@ public class OledScreensaverDialog extends Dialog {
         }
     };
 
-    public OledScreensaverDialog(Context context, LauncherPrefs prefs, WeatherManager.WeatherData weather) {
+    public OledScreensaverDialog(Context context, LauncherPrefs prefs,
+                                 WeatherManager.WeatherData weather, boolean ambientMode) {
         super(context, android.R.style.Theme_DeviceDefault_NoActionBar);
         this.prefs = prefs;
         this.weather = weather;
+        this.ambientMode = ambientMode;
     }
 
     @Override
@@ -76,7 +102,23 @@ public class OledScreensaverDialog extends Dialog {
         requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         root = new FrameLayout(getContext());
-        root.setBackgroundColor(0xFF000000);
+        root.setBackgroundColor(ambientMode ? 0xFF06070B : 0xFF000000);
+
+        if (ambientMode) {
+            ambientBackdrop = new AmbientBackdropView(getContext());
+            ambientBackdrop.animateTo(AMBIENT_AURAS[0], 0.50f);
+            root.addView(ambientBackdrop, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+            if (weather != null) {
+                weatherEffectView = new WeatherEffectView(getContext());
+                weatherEffectView.setEffectEnabled(true);
+                weatherEffectView.setWeather(weather.condition, weather.windy);
+                weatherEffectView.setActive(true);
+                root.addView(weatherEffectView, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+        }
 
         clockBlock = new LinearLayout(getContext());
         clockBlock.setOrientation(LinearLayout.VERTICAL);
@@ -133,11 +175,15 @@ public class OledScreensaverDialog extends Dialog {
         updateClockText();
         handler.postDelayed(tickRunnable, 60000L - (System.currentTimeMillis() % 60000L) + 50L);
         handler.postDelayed(driftRunnable, DRIFT_INTERVAL_MS);
+        if (ambientMode) {
+            handler.postDelayed(auraRunnable, 12000L);
+        }
     }
 
     @Override
     protected void onStop() {
         handler.removeCallbacksAndMessages(null);
+        if (weatherEffectView != null) weatherEffectView.setActive(false);
         super.onStop();
     }
 
