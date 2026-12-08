@@ -38,6 +38,7 @@ import android.widget.Toast;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
@@ -90,6 +91,7 @@ public class MainActivity extends Activity {
     private LauncherPrefs prefs;
     private AmbientBackdropView backdrop;
     private WeatherEffectView weatherEffectView;
+    private View nightDimOverlay;
     private LinearLayout heroRow;
     private LinearLayout utilRow;
     private TextView clockView;
@@ -339,6 +341,14 @@ public class MainActivity extends Activity {
         root.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        nightDimOverlay = new View(this);
+        nightDimOverlay.setBackgroundColor(0x3A000000);
+        nightDimOverlay.setClickable(false);
+        nightDimOverlay.setFocusable(false);
+        nightDimOverlay.setVisibility(View.GONE);
+        root.addView(nightDimOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         setContentView(root);
 
         rebuildAppRows();
@@ -485,6 +495,17 @@ public class MainActivity extends Activity {
         backdrop.setGlowEnabled(prefs.isAmbientGlowEnabled());
         vpnPill.setVisibility(prefs.isShowVpnPill() ? View.VISIBLE : View.GONE);
         updateClock();
+        updateNightDim();
+    }
+
+    private void updateNightDim() {
+        if (nightDimOverlay == null) return;
+        boolean dim = false;
+        if (prefs.isNightDimEnabled()) {
+            int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+            dim = (hour >= 22 || hour < 6);
+        }
+        nightDimOverlay.setVisibility(dim ? View.VISIBLE : View.GONE);
     }
 
     @Override
@@ -764,11 +785,17 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 Toast.makeText(this, "Could not open Settings", Toast.LENGTH_SHORT).show();
             }
-        }, 0.92f);
+        }, 0.90f);
         LinearLayout.LayoutParams setLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
         setLp.leftMargin = dp(10);
         right.addView(settingsPill, setLp);
+
+        View powerPill = buildTopActionPill("⏻", this::showPowerMenu, 0.96f);
+        LinearLayout.LayoutParams powLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        powLp.leftMargin = dp(10);
+        right.addView(powerPill, powLp);
 
         bar.addView(right, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1125,6 +1152,49 @@ public class MainActivity extends Activity {
         return pill;
     }
 
+    private void showPowerMenu() {
+        CharSequence[] items = new CharSequence[]{
+                "Start Screensaver",
+                "Sleep TV",
+                "Power / Restart Menu"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("TV Power & Sleep")
+                .setItems(items, (d, which) -> {
+                    if (which == 0) {
+                        startScreensaver();
+                    } else if (which == 1) {
+                        if (!HomeButtonService.triggerSleep()) {
+                            Toast.makeText(this, "Enable Home Button Shortcut in Accessibility for Sleep",
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                    } else if (which == 2) {
+                        if (!HomeButtonService.triggerPowerDialog()) {
+                            try {
+                                startActivity(new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS));
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void startScreensaver() {
+        try {
+            Intent dream = new Intent(Intent.ACTION_MAIN);
+            dream.setClassName("com.android.systemui", "com.android.systemui.Somnambulator");
+            dream.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(dream);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_DREAM_SETTINGS));
+            } catch (Exception ignored) {
+                Toast.makeText(this, "Could not start screensaver", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
     private void showWeatherForecastDialog() {
         if (currentWeather == null) return;
         if (forecastDialog != null && forecastDialog.isShowing()) return;
@@ -1417,6 +1487,7 @@ public class MainActivity extends Activity {
         Date now = new Date();
         clockView.setText(timeFmt.format(now));
         dateView.setText(dateFmt.format(now).toUpperCase(locale));
+        updateNightDim();
     }
 
     private void scheduleNextClockTick() {

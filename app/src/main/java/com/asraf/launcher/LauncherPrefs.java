@@ -35,6 +35,7 @@ public class LauncherPrefs {
     private static final String KEY_AUTO_UPDATE = "auto_update";
     private static final String KEY_LAST_UPDATE_CHECK = "last_update_check";
     private static final String KEY_HOLD_HOME_MODE = "hold_home_mode"; // 0=Android Settings, 1=Launcher Settings, 2=Off
+    private static final String KEY_NIGHT_DIM = "night_dim";
 
     public static final int HOLD_HOME_ANDROID_SETTINGS = 0;
     public static final int HOLD_HOME_LAUNCHER_SETTINGS = 1;
@@ -317,6 +318,14 @@ public class LauncherPrefs {
 
     public void setHoldHomeMode(int mode) {
         prefs.edit().putInt(KEY_HOLD_HOME_MODE, mode).apply();
+    }
+
+    public boolean isNightDimEnabled() {
+        return prefs.getBoolean(KEY_NIGHT_DIM, true);
+    }
+
+    public void setNightDimEnabled(boolean value) {
+        prefs.edit().putBoolean(KEY_NIGHT_DIM, value).apply();
     }
 
     public void resetDefaults() {

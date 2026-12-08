@@ -150,6 +150,11 @@ public class LauncherSettingsDialog extends Dialog {
                     prefs.setAmbientGlowEnabled(checked);
                     listener.onDisplayPrefsChanged();
                 }));
+        body.addView(buildToggleRow("Night Auto-Dim (10 PM – 6 AM)", "Softens screen brightness late at night for dark-room OLED viewing",
+                prefs.isNightDimEnabled(), checked -> {
+                    prefs.setNightDimEnabled(checked);
+                    listener.onDisplayPrefsChanged();
+                }));
         body.addView(buildChoiceRow("Clock Format", "Follow system setting, 12-hour, or 24-hour",
                 clockModeLabel(prefs.getClockMode()), valueView -> {
                     int next = (prefs.getClockMode() + 1) % 3;

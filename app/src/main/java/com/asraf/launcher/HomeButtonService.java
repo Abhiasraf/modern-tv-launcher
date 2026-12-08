@@ -2,6 +2,7 @@ package com.asraf.launcher;
 
 import android.accessibilityservice.AccessibilityService;
 import android.content.Intent;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
@@ -12,16 +13,34 @@ import android.view.accessibility.AccessibilityEvent;
  * Intercepts KEYCODE_HOME via flagRequestFilterKeyEvents so:
  * - Short tap: normal Home action (GLOBAL_ACTION_HOME)
  * - Tap & hold (~550ms): opens Android TV Settings (or Launcher Settings, per LauncherPrefs)
+ * Also provides one-click Sleep & Power Dialog global actions for the launcher.
  */
 public class HomeButtonService extends AccessibilityService {
 
     public static final String ACTION_OPEN_LAUNCHER_SETTINGS = "com.asraf.launcher.OPEN_SETTINGS";
     private static final long HOLD_DURATION_MS = 550L;
 
+    private static volatile HomeButtonService activeInstance;
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private LauncherPrefs prefs;
     private boolean homeDown = false;
     private boolean longPressTriggered = false;
+
+    public static boolean triggerSleep() {
+        HomeButtonService svc = activeInstance;
+        if (svc == null) return false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return svc.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
+        }
+        return false;
+    }
+
+    public static boolean triggerPowerDialog() {
+        HomeButtonService svc = activeInstance;
+        if (svc == null) return false;
+        return svc.performGlobalAction(GLOBAL_ACTION_POWER_DIALOG);
+    }
 
     private final Runnable holdRunnable = new Runnable() {
         @Override
@@ -51,7 +70,20 @@ public class HomeButtonService extends AccessibilityService {
     }
 
     @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        activeInstance = this;
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        if (activeInstance == this) activeInstance = null;
+        return super.onUnbind(intent);
+    }
+
+    @Override
     public void onDestroy() {
+        if (activeInstance == this) activeInstance = null;
         handler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
