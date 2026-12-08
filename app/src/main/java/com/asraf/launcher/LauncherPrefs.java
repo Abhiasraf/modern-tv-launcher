@@ -34,6 +34,11 @@ public class LauncherPrefs {
     private static final String KEY_CLOCK_MODE = "clock_mode"; // 0=auto, 1=12h, 2=24h
     private static final String KEY_AUTO_UPDATE = "auto_update";
     private static final String KEY_LAST_UPDATE_CHECK = "last_update_check";
+    private static final String KEY_HOLD_HOME_MODE = "hold_home_mode"; // 0=Android Settings, 1=Launcher Settings, 2=Off
+
+    public static final int HOLD_HOME_ANDROID_SETTINGS = 0;
+    public static final int HOLD_HOME_LAUNCHER_SETTINGS = 1;
+    public static final int HOLD_HOME_OFF = 2;
 
     // Cached weather values for instant boot display
     private static final String KEY_CACHE_TEMP = "cache_temp";
@@ -264,6 +269,14 @@ public class LauncherPrefs {
 
     public void setLastUpdateCheckTime(long timeMs) {
         prefs.edit().putLong(KEY_LAST_UPDATE_CHECK, timeMs).apply();
+    }
+
+    public int getHoldHomeMode() {
+        return prefs.getInt(KEY_HOLD_HOME_MODE, HOLD_HOME_ANDROID_SETTINGS);
+    }
+
+    public void setHoldHomeMode(int mode) {
+        prefs.edit().putInt(KEY_HOLD_HOME_MODE, mode).apply();
     }
 
     public void resetDefaults() {

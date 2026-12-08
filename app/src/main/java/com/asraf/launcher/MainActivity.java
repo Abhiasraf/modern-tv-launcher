@@ -337,6 +337,9 @@ public class MainActivity extends Activity {
         if (firstHeroCard != null) {
             firstHeroCard.post(() -> firstHeroCard.requestFocus());
         }
+        if (getIntent() != null && HomeButtonService.ACTION_OPEN_LAUNCHER_SETTINGS.equals(getIntent().getAction())) {
+            handler.post(this::showLauncherSettingsDialog);
+        }
     }
 
     private void initCatalogs() {
@@ -432,6 +435,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (intent != null && HomeButtonService.ACTION_OPEN_LAUNCHER_SETTINGS.equals(intent.getAction())) {
+            if (allAppsDialog != null && allAppsDialog.isShowing()) {
+                allAppsDialog.dismiss();
+            }
+            showLauncherSettingsDialog();
+            return;
+        }
         if (allAppsDialog != null && allAppsDialog.isShowing()) {
             allAppsDialog.dismiss();
         }

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_service_description">Allows tapping and holding the Home button to open Settings while keeping normal Home tap behavior.</string>
+</resources>

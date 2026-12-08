@@ -167,6 +167,12 @@ public class LauncherSettingsDialog extends Dialog {
                     prefs.setHideUninstalled(checked);
                     listener.onLayoutPrefsChanged();
                 }));
+        body.addView(buildChoiceRow("Hold Home Button", "Action when tapping & holding the remote Home button",
+                holdHomeLabel(prefs.getHoldHomeMode()), valueView -> {
+                    int next = (prefs.getHoldHomeMode() + 1) % 3;
+                    prefs.setHoldHomeMode(next);
+                    valueView.setText(holdHomeLabel(next));
+                }));
 
         // --- Section 5: Updates ---
         body.addView(buildSectionTitle("UPDATES"));
@@ -645,6 +651,14 @@ public class LauncherSettingsDialog extends Dialog {
             case LauncherPrefs.CLOCK_12H: return "12-Hour";
             case LauncherPrefs.CLOCK_24H: return "24-Hour";
             default: return "Auto";
+        }
+    }
+
+    private static String holdHomeLabel(int mode) {
+        switch (mode) {
+            case LauncherPrefs.HOLD_HOME_LAUNCHER_SETTINGS: return "Launcher Settings";
+            case LauncherPrefs.HOLD_HOME_OFF: return "Off";
+            default: return "Android Settings";
         }
     }
 
