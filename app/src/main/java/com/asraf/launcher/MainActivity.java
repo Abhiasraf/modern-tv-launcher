@@ -378,8 +378,10 @@ public class MainActivity extends Activity {
         List<String> heroOrder = prefs.getHeroOrder();
         int heroCount = heroOrder.size();
         boolean compactHeroes = heroCount >= 4;
+        Set<String> activeHeroPackages = new HashSet<>();
         for (int i = 0; i < heroCount; i++) {
             HeroSpec spec = resolveHeroSpec(heroOrder.get(i), i);
+            Collections.addAll(activeHeroPackages, spec.candidatePkgs);
             float focalX = Math.max(0.16f, Math.min(0.84f, (i + 0.5f) / heroCount));
             View card = buildHeroCard(spec, focalX, compactHeroes);
             if (firstHeroCard == null) firstHeroCard = card;
@@ -395,6 +397,15 @@ public class MainActivity extends Activity {
             if (hidden.contains(id)) continue;
             UtilitySpec spec = utilCatalog.get(id);
             if (spec == null) continue;
+            // Content-aware: skip any app already pinned in Watch Now hero cards
+            boolean alreadyInHero = false;
+            for (String pkg : spec.candidatePkgs) {
+                if (activeHeroPackages.contains(pkg)) {
+                    alreadyInHero = true;
+                    break;
+                }
+            }
+            if (alreadyInHero) continue;
             View pill = buildUtilityPill(spec);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, dp(54));
@@ -832,9 +843,9 @@ public class MainActivity extends Activity {
         TextView title = new TextView(this);
         title.setText(spec.title);
         title.setTextColor(0xFFF8FAFC);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 22 : 27);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 20 : 27);
         title.setTypeface(TF_MEDIUM);
-        title.setSingleLine(true);
+        title.setMaxLines(compact ? 2 : 1);
         title.setEllipsize(TextUtils.TruncateAt.END);
         card.addView(title);
 
