@@ -791,9 +791,9 @@ public class MainActivity extends Activity {
         setLp.leftMargin = dp(10);
         right.addView(settingsPill, setLp);
 
-        View powerPill = buildTopActionPill("⏻", this::showPowerMenu, 0.96f);
+        View powerPill = buildPowerIconPill();
         LinearLayout.LayoutParams powLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+                dp(36), dp(36));
         powLp.leftMargin = dp(10);
         right.addView(powerPill, powLp);
 
@@ -837,6 +837,31 @@ public class MainActivity extends Activity {
             }
         });
         pill.setOnClickListener(v -> launchPackage(PKG_SURFSHARK, "Surfshark VPN"));
+        return pill;
+    }
+
+    private View buildPowerIconPill() {
+        FrameLayout pill = new FrameLayout(this);
+        pill.setFocusable(true);
+        pill.setClickable(true);
+
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.drawable.ic_power);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(dp(16), dp(16));
+        iconLp.gravity = Gravity.CENTER;
+        pill.addView(icon, iconLp);
+
+        GradientDrawable pillBg = createPillBackground();
+        updatePillBackground(pillBg, false, 0xFF94A3B8);
+        pill.setBackground(pillBg);
+
+        pill.setOnFocusChangeListener((v, hasFocus) -> {
+            updatePillBackground(pillBg, hasFocus, 0xFFE2E8F0);
+            animateScale(v, hasFocus ? 1.08f : 1.0f);
+            if (hasFocus) backdrop.animateTo(0xFF334155, 0.96f);
+        });
+        pill.setOnClickListener(v -> showPowerMenu());
         return pill;
     }
 
