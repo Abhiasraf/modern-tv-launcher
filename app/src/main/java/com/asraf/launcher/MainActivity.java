@@ -1179,7 +1179,8 @@ public class MainActivity extends Activity {
 
     private void showPowerMenu() {
         CharSequence[] items = new CharSequence[]{
-                "Start Screensaver",
+                "Start Screensaver (Ambient)",
+                "OLED Clock Screensaver",
                 "Sleep TV",
                 "Power / Restart Menu"
         };
@@ -1187,13 +1188,15 @@ public class MainActivity extends Activity {
                 .setTitle("TV Power & Sleep")
                 .setItems(items, (d, which) -> {
                     if (which == 0) {
-                        startScreensaver();
+                        startSystemScreensaver();
                     } else if (which == 1) {
+                        new OledScreensaverDialog(this, prefs, currentWeather).show();
+                    } else if (which == 2) {
                         if (!HomeButtonService.triggerSleep()) {
                             Toast.makeText(this, "Enable Home Button Shortcut in Accessibility for Sleep",
                                     Toast.LENGTH_SHORT).show();
                         }
-                    } else if (which == 2) {
+                    } else if (which == 3) {
                         if (!HomeButtonService.triggerPowerDialog()) {
                             try {
                                 startActivity(new Intent(Settings.ACTION_DEVICE_INFO_SETTINGS));
@@ -1205,19 +1208,26 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void startScreensaver() {
+    private void startSystemScreensaver() {
+        // 1. Android TV / Google TV native DaydreamVoiceAction
+        try {
+            Intent tvDream = new Intent("com.google.android.pano.action.SLEEP");
+            tvDream.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(tvDream);
+            return;
+        } catch (Exception ignored) {
+        }
+        // 2. AOSP Android TV Somnambulator fallback
         try {
             Intent dream = new Intent(Intent.ACTION_MAIN);
             dream.setClassName("com.android.systemui", "com.android.systemui.Somnambulator");
             dream.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(dream);
-        } catch (Exception e) {
-            try {
-                startActivity(new Intent(Settings.ACTION_DREAM_SETTINGS));
-            } catch (Exception ignored) {
-                Toast.makeText(this, "Could not start screensaver", Toast.LENGTH_SHORT).show();
-            }
+            return;
+        } catch (Exception ignored) {
         }
+        // 3. Guaranteed built-in OLED Clock Screensaver fallback
+        new OledScreensaverDialog(this, prefs, currentWeather).show();
     }
 
     private void showWeatherForecastDialog() {
