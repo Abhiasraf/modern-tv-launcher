@@ -82,6 +82,7 @@ public class MainActivity extends Activity {
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private final List<DynamicBinding> dynamicBindings = new ArrayList<>();
     private final Set<Network> activeVpnNetworks = Collections.synchronizedSet(new HashSet<>());
+    private final Set<Network> activeInternetNetworks = Collections.synchronizedSet(new HashSet<>());
 
     private final Map<String, HeroSpec> heroCatalog = new LinkedHashMap<>();
     private final Map<String, UtilitySpec> utilCatalog = new LinkedHashMap<>();
@@ -101,10 +102,12 @@ public class MainActivity extends Activity {
     private TextView vpnLabel;
     private View vpnPill;
     private GradientDrawable vpnPillBg;
+    private View offlinePill;
     private TextView updatePill;
     private View firstHeroCard;
     private AllAppsDialog allAppsDialog;
     private LauncherSettingsDialog settingsDialog;
+    private WeatherForecastDialog forecastDialog;
     private WeatherManager.WeatherData currentWeather;
     private UpdateManager.ReleaseInfo pendingUpdate;
     private boolean updateInProgress;
@@ -115,6 +118,7 @@ public class MainActivity extends Activity {
     private boolean cached24Hour;
 
     private boolean vpnCallbackRegistered;
+    private boolean internetCallbackRegistered;
     private boolean packageReceiverRegistered;
     private boolean vpnActive;
 
@@ -152,6 +156,20 @@ public class MainActivity extends Activity {
         public void onLost(Network network) {
             activeVpnNetworks.remove(network);
             handler.post(() -> updateVpnUi(!activeVpnNetworks.isEmpty()));
+        }
+    };
+
+    private final ConnectivityManager.NetworkCallback internetCallback = new ConnectivityManager.NetworkCallback() {
+        @Override
+        public void onAvailable(Network network) {
+            activeInternetNetworks.add(network);
+            handler.post(() -> updateOfflineUi(activeInternetNetworks.isEmpty()));
+        }
+
+        @Override
+        public void onLost(Network network) {
+            activeInternetNetworks.remove(network);
+            handler.post(() -> updateOfflineUi(activeInternetNetworks.isEmpty()));
         }
     };
 
@@ -347,7 +365,7 @@ public class MainActivity extends Activity {
                 "smarttube",
                 new String[]{PKG_SMARTTUBE, PKG_SMARTTUBE_BETA},
                 "SmartTube", "AD-FREE",
-                "YouTube without ads · 4K HDR",
+                "Ad-free YouTube · 4K HDR",
                 0xFF280D12, 0xFF10080C, 0xFFFF4D5E, 0xFFB91C1C));
         heroCatalog.put("yodesi", new HeroSpec(
                 "yodesi",
@@ -359,7 +377,7 @@ public class MainActivity extends Activity {
                 "asraftv",
                 new String[]{PKG_ASRAFTV},
                 "AsrafTV", "CINEMA",
-                "Movies, live channels & series",
+                "Movies, live TV & series",
                 0xFF101938, 0xFF0A0D1C, 0xFF6C8CFF, 0xFF4F46E5));
 
         utilCatalog.put("tapovision", new UtilitySpec("tapovision", new String[]{PKG_TAPOVISION}, "Tapo Vision"));
@@ -395,8 +413,7 @@ public class MainActivity extends Activity {
         int visibleCount = 0;
         for (String id : utilOrder) {
             if (hidden.contains(id)) continue;
-            UtilitySpec spec = utilCatalog.get(id);
-            if (spec == null) continue;
+            UtilitySpec spec = resolveUtilSpec(id);
             // Content-aware: skip any app already pinned in Watch Now hero cards
             boolean alreadyInHero = false;
             for (String pkg : spec.candidatePkgs) {
@@ -424,17 +441,44 @@ public class MainActivity extends Activity {
     }
 
     private HeroSpec resolveHeroSpec(String id, int slotIndex) {
+        String customBadge = prefs.getCustomHeroBadge(id);
+        String customSub = prefs.getCustomHeroSubtitle(id);
+
         HeroSpec builtIn = heroCatalog.get(id);
-        if (builtIn != null) return builtIn;
+        if (builtIn != null) {
+            if (TextUtils.isEmpty(customBadge) && TextUtils.isEmpty(customSub)) {
+                return builtIn;
+            }
+            return new HeroSpec(
+                    builtIn.id, builtIn.candidatePkgs, builtIn.title,
+                    TextUtils.isEmpty(customBadge) ? builtIn.badge : customBadge,
+                    TextUtils.isEmpty(customSub) ? builtIn.subtitle : customSub,
+                    builtIn.gradTop, builtIn.gradBottom, builtIn.accent, builtIn.aura);
+        }
+
+        if (PKG_TAPOVISION.equals(id)) {
+            return new HeroSpec(
+                    id, new String[]{id}, "Asraf Command Center",
+                    TextUtils.isEmpty(customBadge) ? "CAMERAS" : customBadge,
+                    TextUtils.isEmpty(customSub) ? "Live feeds & controls" : customSub,
+                    0xFF1E1438, 0xFF0D091A, 0xFFA78BFA, 0xFF6D28D9);
+        }
+
         int paletteIdx = Math.abs(id.hashCode() + slotIndex) % CUSTOM_HERO_PALETTES.length;
         int[] p = CUSTOM_HERO_PALETTES[paletteIdx];
         return new HeroSpec(
                 id,
                 new String[]{id},
                 id,
-                "PINNED",
-                "Quick launch",
+                TextUtils.isEmpty(customBadge) ? "PINNED" : customBadge,
+                TextUtils.isEmpty(customSub) ? "Quick launch" : customSub,
                 p[0], p[1], p[2], p[3]);
+    }
+
+    private UtilitySpec resolveUtilSpec(String id) {
+        UtilitySpec builtIn = utilCatalog.get(id);
+        if (builtIn != null) return builtIn;
+        return new UtilitySpec(id, new String[]{id}, id);
     }
 
     private void applyDisplayPrefs() {
@@ -509,6 +553,9 @@ public class MainActivity extends Activity {
         if (settingsDialog != null && settingsDialog.isShowing()) {
             settingsDialog.dismiss();
         }
+        if (forecastDialog != null && forecastDialog.isShowing()) {
+            forecastDialog.dismiss();
+        }
         unregisterPackageReceiver();
         ioExecutor.shutdownNow();
         super.onDestroy();
@@ -567,20 +614,35 @@ public class MainActivity extends Activity {
                     .build();
             cm.registerNetworkCallback(request, vpnCallback);
             vpnCallbackRegistered = true;
+
+            activeInternetNetworks.clear();
+            if (active != null) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    activeInternetNetworks.add(active);
+                }
+            }
+            updateOfflineUi(activeInternetNetworks.isEmpty());
+            NetworkRequest netReq = new NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build();
+            cm.registerNetworkCallback(netReq, internetCallback);
+            internetCallbackRegistered = true;
         } catch (Exception ignored) {
         }
     }
 
     private void unregisterVpnCallback() {
-        if (!vpnCallbackRegistered) return;
         try {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm != null) {
-                cm.unregisterNetworkCallback(vpnCallback);
+                if (vpnCallbackRegistered) cm.unregisterNetworkCallback(vpnCallback);
+                if (internetCallbackRegistered) cm.unregisterNetworkCallback(internetCallback);
             }
         } catch (Exception ignored) {
         }
         vpnCallbackRegistered = false;
+        internetCallbackRegistered = false;
     }
 
     private View buildTopBar() {
@@ -611,21 +673,27 @@ public class MainActivity extends Activity {
         dateLp.bottomMargin = dp(5);
         left.addView(dateView, dateLp);
 
-        // Minimalist Weather Readout next to date
+        // Clickable Weather Readout next to date (opens 5-day + hourly forecast)
         weatherBox = new LinearLayout(this);
         weatherBox.setOrientation(LinearLayout.HORIZONTAL);
         weatherBox.setGravity(Gravity.CENTER_VERTICAL);
+        weatherBox.setPadding(dp(12), dp(6), dp(14), dp(6));
+        weatherBox.setFocusable(true);
+        weatherBox.setClickable(true);
         weatherBox.setVisibility(View.GONE);
 
-        TextView dotSep = new TextView(this);
-        dotSep.setText("·");
-        dotSep.setTextColor(0x55CBD5E1);
-        dotSep.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sepLp.leftMargin = dp(14);
-        sepLp.rightMargin = dp(14);
-        weatherBox.addView(dotSep, sepLp);
+        GradientDrawable weatherBg = new GradientDrawable();
+        weatherBg.setCornerRadius(dp(99));
+        weatherBg.setColor(Color.TRANSPARENT);
+        weatherBox.setBackground(weatherBg);
+
+        weatherBox.setOnFocusChangeListener((v, hasFocus) -> {
+            weatherBg.setColor(hasFocus ? 0x26FFFFFF : Color.TRANSPARENT);
+            weatherBg.setStroke(hasFocus ? dp(2) : 0, hasFocus ? 0xFF6C8CFF : Color.TRANSPARENT);
+            animateScale(v, hasFocus ? 1.05f : 1.0f);
+            if (hasFocus) backdrop.animateTo(0xFF0284C7, 0.34f);
+        });
+        weatherBox.setOnClickListener(v -> showWeatherForecastDialog());
 
         weatherSymbolView = new TextView(this);
         weatherSymbolView.setTextColor(0xFFE2E8F0);
@@ -654,16 +722,24 @@ public class MainActivity extends Activity {
 
         LinearLayout.LayoutParams wbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        wbLp.bottomMargin = dp(4);
+        wbLp.leftMargin = dp(10);
+        wbLp.bottomMargin = dp(1);
         left.addView(weatherBox, wbLp);
 
         bar.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // Right: Update Pill (when available) + VPN Pill + Customize Pill + Settings Pill
+        // Right: Offline Pill (when offline) + Update Pill + VPN Pill + Customize Pill + Settings Pill
         LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.HORIZONTAL);
         right.setGravity(Gravity.CENTER_VERTICAL);
         right.setClipChildren(false);
+
+        offlinePill = buildOfflinePill();
+        offlinePill.setVisibility(View.GONE);
+        LinearLayout.LayoutParams offLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        offLp.rightMargin = dp(10);
+        right.addView(offlinePill, offLp);
 
         updatePill = buildUpdatePill();
         updatePill.setVisibility(View.GONE);
@@ -760,6 +836,47 @@ public class MainActivity extends Activity {
         });
         tv.setOnClickListener(v -> action.run());
         return tv;
+    }
+
+    private View buildOfflinePill() {
+        TextView tv = new TextView(this);
+        tv.setText("● Offline");
+        tv.setTextColor(0xFFFBBF24);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTypeface(TF_MEDIUM_BOLD);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(14), 0, dp(14), 0);
+        tv.setFocusable(true);
+        tv.setClickable(true);
+
+        GradientDrawable pillBg = createPillBackground();
+        pillBg.setColor(0x22F59E0B);
+        pillBg.setStroke(dp(1), 0x88FBBF24);
+        tv.setBackground(pillBg);
+
+        tv.setOnFocusChangeListener((v, hasFocus) -> {
+            pillBg.setColor(hasFocus ? 0xFFF59E0B : 0x22F59E0B);
+            pillBg.setStroke(hasFocus ? dp(2) : dp(1), hasFocus ? 0xFFF8FAFC : 0x88FBBF24);
+            tv.setTextColor(hasFocus ? 0xFF06070B : 0xFFFBBF24);
+            animateScale(v, hasFocus ? 1.06f : 1.0f);
+        });
+        tv.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+            } catch (Exception e) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_SETTINGS));
+                } catch (Exception ignored) {
+                }
+            }
+        });
+        return tv;
+    }
+
+    private void updateOfflineUi(boolean offline) {
+        if (offlinePill != null) {
+            offlinePill.setVisibility(offline ? View.VISIBLE : View.GONE);
+        }
     }
 
     private TextView buildUpdatePill() {
@@ -896,7 +1013,7 @@ public class MainActivity extends Activity {
 
         card.setOnClickListener(v -> launchPackage(binding.resolvedPkg, spec.title));
         card.setOnLongClickListener(v -> {
-            openAppInfo(binding.resolvedPkg);
+            showHeroQuickMenu(spec.id, binding.resolvedPkg, title.getText().toString());
             return true;
         });
 
@@ -961,7 +1078,7 @@ public class MainActivity extends Activity {
         });
         pill.setOnClickListener(v -> launchPackage(binding.resolvedPkg, spec.label));
         pill.setOnLongClickListener(v -> {
-            openAppInfo(binding.resolvedPkg);
+            showUtilQuickMenu(spec.id, binding.resolvedPkg, label.getText().toString());
             return true;
         });
 
@@ -1006,6 +1123,113 @@ public class MainActivity extends Activity {
         pill.setOnClickListener(v -> showAllAppsDialog());
 
         return pill;
+    }
+
+    private void showWeatherForecastDialog() {
+        if (currentWeather == null) return;
+        if (forecastDialog != null && forecastDialog.isShowing()) return;
+        forecastDialog = new WeatherForecastDialog(this, currentWeather, prefs.isUseFahrenheit(),
+                () -> {
+                    Toast.makeText(this, "Refreshing weather…", Toast.LENGTH_SHORT).show();
+                    refreshWeatherAsync(false);
+                });
+        forecastDialog.show();
+    }
+
+    private void showHeroQuickMenu(String heroId, String resolvedPkg, String displayName) {
+        List<String> order = prefs.getHeroOrder();
+        int idx = order.indexOf(heroId);
+        List<String> options = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+
+        if (idx > 0) {
+            options.add("Move Left");
+            actions.add(() -> {
+                Collections.swap(order, idx, idx - 1);
+                prefs.setHeroOrder(order);
+                rebuildAppRows();
+            });
+        }
+        if (idx >= 0 && idx < order.size() - 1) {
+            options.add("Move Right");
+            actions.add(() -> {
+                Collections.swap(order, idx, idx + 1);
+                prefs.setHeroOrder(order);
+                rebuildAppRows();
+            });
+        }
+        if (order.size() > LauncherPrefs.MIN_HERO_COUNT && idx >= 0) {
+            options.add("Remove from Watch Now");
+            actions.add(() -> {
+                order.remove(idx);
+                prefs.setHeroOrder(order);
+                rebuildAppRows();
+            });
+        }
+        options.add("Customize Launcher…");
+        actions.add(this::showLauncherSettingsDialog);
+        options.add("App Info");
+        actions.add(() -> openAppInfo(resolvedPkg));
+
+        new AlertDialog.Builder(this)
+                .setTitle(displayName)
+                .setItems(options.toArray(new CharSequence[0]), (d, which) -> actions.get(which).run())
+                .show();
+    }
+
+    private void showUtilQuickMenu(String utilId, String resolvedPkg, String displayName) {
+        List<String> heroOrder = prefs.getHeroOrder();
+        List<String> utilOrder = prefs.getUtilOrder();
+        int idx = utilOrder.indexOf(utilId);
+        boolean isDefault = LauncherPrefs.DEFAULT_UTIL_IDS.contains(utilId);
+
+        List<String> options = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+
+        if (heroOrder.size() < LauncherPrefs.MAX_HERO_COUNT) {
+            options.add("Pin to Watch Now");
+            actions.add(() -> {
+                String targetHeroId = resolvedPkg;
+                if (!heroOrder.contains(targetHeroId)) {
+                    heroOrder.add(targetHeroId);
+                    prefs.setHeroOrder(heroOrder);
+                    rebuildAppRows();
+                }
+            });
+        }
+        if (idx > 0) {
+            options.add("Move Left");
+            actions.add(() -> {
+                Collections.swap(utilOrder, idx, idx - 1);
+                prefs.setUtilOrder(utilOrder);
+                rebuildAppRows();
+            });
+        }
+        if (idx >= 0 && idx < utilOrder.size() - 1) {
+            options.add("Move Right");
+            actions.add(() -> {
+                Collections.swap(utilOrder, idx, idx + 1);
+                prefs.setUtilOrder(utilOrder);
+                rebuildAppRows();
+            });
+        }
+        options.add(isDefault ? "Hide from More Apps" : "Remove from More Apps");
+        actions.add(() -> {
+            if (isDefault) {
+                prefs.setUtilHidden(utilId, true);
+            } else if (idx >= 0) {
+                utilOrder.remove(idx);
+                prefs.setUtilOrder(utilOrder);
+            }
+            rebuildAppRows();
+        });
+        options.add("App Info");
+        actions.add(() -> openAppInfo(resolvedPkg));
+
+        new AlertDialog.Builder(this)
+                .setTitle(displayName)
+                .setItems(options.toArray(new CharSequence[0]), (d, which) -> actions.get(which).run())
+                .show();
     }
 
     private void showAllAppsDialog() {

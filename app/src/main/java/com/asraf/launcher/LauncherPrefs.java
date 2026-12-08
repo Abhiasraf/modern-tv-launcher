@@ -92,7 +92,47 @@ public class LauncherPrefs {
     }
 
     public List<String> getUtilOrder() {
-        return readOrder(KEY_UTIL_ORDER, DEFAULT_UTIL_IDS);
+        String raw = prefs.getString(KEY_UTIL_ORDER, null);
+        if (TextUtils.isEmpty(raw)) {
+            return new ArrayList<>(DEFAULT_UTIL_IDS);
+        }
+        List<String> result = new ArrayList<>();
+        for (String part : raw.split(",")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty() && !result.contains(trimmed)) {
+                result.add(trimmed);
+            }
+        }
+        for (String d : DEFAULT_UTIL_IDS) {
+            if (!result.contains(d)) result.add(d);
+        }
+        return result;
+    }
+
+    public String getCustomHeroBadge(String id) {
+        return prefs.getString("hero_badge_" + id, "");
+    }
+
+    public void setCustomHeroBadge(String id, String badge) {
+        String v = badge == null ? "" : badge.trim();
+        if (v.isEmpty()) {
+            prefs.edit().remove("hero_badge_" + id).apply();
+        } else {
+            prefs.edit().putString("hero_badge_" + id, v.toUpperCase()).apply();
+        }
+    }
+
+    public String getCustomHeroSubtitle(String id) {
+        return prefs.getString("hero_sub_" + id, "");
+    }
+
+    public void setCustomHeroSubtitle(String id, String subtitle) {
+        String v = subtitle == null ? "" : subtitle.trim();
+        if (v.isEmpty()) {
+            prefs.edit().remove("hero_sub_" + id).apply();
+        } else {
+            prefs.edit().putString("hero_sub_" + id, v).apply();
+        }
     }
 
     public void setUtilOrder(List<String> order) {

@@ -237,6 +237,12 @@ public class LauncherSettingsDialog extends Dialog {
             View changeBtn = buildSmallChip("Change App", true, () -> showHeroAppPicker(idx));
             row.addView(changeBtn);
 
+            View editTextBtn = buildSmallChip("Label", true, () -> promptEditHeroText(id, label));
+            LinearLayout.LayoutParams etLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+            etLp.leftMargin = dp(8);
+            row.addView(editTextBtn, etLp);
+
             View leftBtn = buildSmallChip("◀", i > 0, () -> {
                 if (idx > 0) {
                     Collections.swap(order, idx, idx - 1);
@@ -293,6 +299,34 @@ public class LauncherSettingsDialog extends Dialog {
                     0xFF34D399);
             heroOrderContainer.addView(addRow);
         }
+    }
+
+    private void promptEditHeroText(String id, String titleName) {
+        LinearLayout box = new LinearLayout(getContext());
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(24), dp(12), dp(24), dp(4));
+
+        EditText badgeInput = new EditText(getContext());
+        badgeInput.setHint("Badge (e.g. CAMERAS, STREAMING)");
+        badgeInput.setText(prefs.getCustomHeroBadge(id));
+        box.addView(badgeInput);
+
+        EditText subInput = new EditText(getContext());
+        subInput.setHint("Subtitle (e.g. Live security feeds)");
+        subInput.setText(prefs.getCustomHeroSubtitle(id));
+        box.addView(subInput);
+
+        new AlertDialog.Builder(getContext())
+                .setTitle("Customize " + titleName)
+                .setMessage("Leave blank to use default badge/subtitle.")
+                .setView(box)
+                .setPositiveButton("Save", (d, w) -> {
+                    prefs.setCustomHeroBadge(id, badgeInput.getText().toString());
+                    prefs.setCustomHeroSubtitle(id, subInput.getText().toString());
+                    listener.onLayoutPrefsChanged();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private String resolveHeroDisplayName(String id) {
@@ -381,7 +415,8 @@ public class LauncherSettingsDialog extends Dialog {
         for (int i = 0; i < order.size(); i++) {
             final int idx = i;
             final String id = order.get(i);
-            String label = utilLabels.containsKey(id) ? utilLabels.get(id) : id;
+            boolean isDefault = LauncherPrefs.DEFAULT_UTIL_IDS.contains(id);
+            String label = resolveUtilDisplayName(id);
             boolean hidden = prefs.isUtilHidden(id);
 
             LinearLayout row = buildRowContainer();
@@ -416,22 +451,84 @@ public class LauncherSettingsDialog extends Dialog {
             rLp.leftMargin = dp(8);
             row.addView(rightBtn, rLp);
 
-            View visBtn = buildSmallChip(hidden ? "Hidden" : "Shown", true, () -> {
-                prefs.setUtilHidden(id, !hidden);
-                listener.onLayoutPrefsChanged();
-                rebuildUtilOrderList(id);
-            });
+            View actionBtn;
+            if (isDefault) {
+                actionBtn = buildSmallChip(hidden ? "Hidden" : "Shown", true, () -> {
+                    prefs.setUtilHidden(id, !hidden);
+                    listener.onLayoutPrefsChanged();
+                    rebuildUtilOrderList(id);
+                });
+            } else {
+                actionBtn = buildSmallChip("Remove", true, () -> {
+                    order.remove(idx);
+                    prefs.setUtilOrder(order);
+                    listener.onLayoutPrefsChanged();
+                    rebuildUtilOrderList(order.isEmpty() ? null : order.get(Math.min(idx, order.size() - 1)));
+                });
+            }
             LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
             vLp.leftMargin = dp(8);
-            row.addView(visBtn, vLp);
+            row.addView(actionBtn, vLp);
 
             utilOrderContainer.addView(row, rowMarginLp());
 
             if (id.equals(focusId)) {
-                visBtn.post(visBtn::requestFocus);
+                actionBtn.post(actionBtn::requestFocus);
             }
         }
+
+        View addUtilRow = buildChoiceRow(
+                "Add App to More Apps",
+                "Pin any installed TV app to the bottom More Apps bar",
+                "+ Add",
+                v -> showUtilAppPicker(),
+                0xFF34D399);
+        utilOrderContainer.addView(addUtilRow);
+    }
+
+    private String resolveUtilDisplayName(String id) {
+        if (utilLabels.containsKey(id)) return utilLabels.get(id);
+        try {
+            PackageManager pm = getContext().getPackageManager();
+            CharSequence cs = pm.getApplicationLabel(pm.getApplicationInfo(id, 0));
+            if (cs != null && cs.length() > 0) return cs.toString();
+        } catch (Exception ignored) {
+        }
+        return id;
+    }
+
+    private void showUtilAppPicker() {
+        PackageManager pm = getContext().getPackageManager();
+        String selfPkg = getContext().getPackageName();
+        Map<String, String> installed = new LinkedHashMap<>();
+        collectLaunchableApps(pm, Intent.CATEGORY_LEANBACK_LAUNCHER, selfPkg, installed);
+        collectLaunchableApps(pm, Intent.CATEGORY_LAUNCHER, selfPkg, installed);
+
+        List<Map.Entry<String, String>> sorted = new ArrayList<>(installed.entrySet());
+        Collections.sort(sorted, Comparator.comparing(e -> e.getValue().toLowerCase()));
+
+        List<String> pkgs = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        for (Map.Entry<String, String> e : sorted) {
+            pkgs.add(e.getKey());
+            labels.add(e.getValue());
+        }
+
+        new AlertDialog.Builder(getContext())
+                .setTitle("Add App to More Apps")
+                .setItems(labels.toArray(new CharSequence[0]), (dialog, which) -> {
+                    String pkg = pkgs.get(which);
+                    List<String> order = prefs.getUtilOrder();
+                    if (!order.contains(pkg)) {
+                        order.add(pkg);
+                        prefs.setUtilOrder(order);
+                        listener.onLayoutPrefsChanged();
+                        rebuildUtilOrderList(pkg);
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private View buildCityRow() {
