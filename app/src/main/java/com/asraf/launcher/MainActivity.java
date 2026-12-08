@@ -1,6 +1,7 @@
 package com.asraf.launcher;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -62,7 +63,13 @@ public class MainActivity extends Activity {
     private static final String PKG_MXPLAYER = "com.mxtech.videoplayer.ad";
     private static final String PKG_PLAYSTORE = "com.android.vending";
 
-    private static final float[] HERO_SLOT_FOCAL_X = new float[]{0.22f, 0.50f, 0.78f};
+    private static final int[][] CUSTOM_HERO_PALETTES = new int[][]{
+            // {gradTop, gradBottom, accent, aura}
+            {0xFF0E2925, 0xFF071312, 0xFF34D399, 0xFF0F766E}, // Emerald
+            {0xFF2B1C0E, 0xFF130D07, 0xFFFBBF24, 0xFFB45309}, // Amber
+            {0xFF1E1438, 0xFF0D091A, 0xFFA78BFA, 0xFF6D28D9}, // Violet
+            {0xFF0E2238, 0xFF07101A, 0xFF38BDF8, 0xFF0284C7}  // Sky
+    };
     private static final long WEATHER_REFRESH_MS = 30L * 60L * 1000L;
 
     private static final Typeface TF_LIGHT = Typeface.create("sans-serif-light", Typeface.NORMAL);
@@ -94,10 +101,13 @@ public class MainActivity extends Activity {
     private TextView vpnLabel;
     private View vpnPill;
     private GradientDrawable vpnPillBg;
+    private TextView updatePill;
     private View firstHeroCard;
     private AllAppsDialog allAppsDialog;
     private LauncherSettingsDialog settingsDialog;
     private WeatherManager.WeatherData currentWeather;
+    private UpdateManager.ReleaseInfo pendingUpdate;
+    private boolean updateInProgress;
 
     private SimpleDateFormat timeFmt;
     private SimpleDateFormat dateFmt;
@@ -363,14 +373,15 @@ public class MainActivity extends Activity {
         firstHeroCard = null;
 
         List<String> heroOrder = prefs.getHeroOrder();
-        for (int i = 0; i < heroOrder.size(); i++) {
-            HeroSpec spec = heroCatalog.get(heroOrder.get(i));
-            if (spec == null) continue;
-            float focalX = HERO_SLOT_FOCAL_X[Math.min(i, HERO_SLOT_FOCAL_X.length - 1)];
-            View card = buildHeroCard(spec, focalX);
+        int heroCount = heroOrder.size();
+        boolean compactHeroes = heroCount >= 4;
+        for (int i = 0; i < heroCount; i++) {
+            HeroSpec spec = resolveHeroSpec(heroOrder.get(i), i);
+            float focalX = Math.max(0.16f, Math.min(0.84f, (i + 0.5f) / heroCount));
+            View card = buildHeroCard(spec, focalX, compactHeroes);
             if (firstHeroCard == null) firstHeroCard = card;
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(248), 1f);
-            if (i > 0) lp.leftMargin = dp(20);
+            if (i > 0) lp.leftMargin = dp(compactHeroes ? 14 : 20);
             heroRow.addView(card, lp);
         }
 
@@ -396,6 +407,20 @@ public class MainActivity extends Activity {
         utilRow.addView(allAppsPill, allAppsLp);
 
         refreshAppsAsync();
+    }
+
+    private HeroSpec resolveHeroSpec(String id, int slotIndex) {
+        HeroSpec builtIn = heroCatalog.get(id);
+        if (builtIn != null) return builtIn;
+        int paletteIdx = Math.abs(id.hashCode() + slotIndex) % CUSTOM_HERO_PALETTES.length;
+        int[] p = CUSTOM_HERO_PALETTES[paletteIdx];
+        return new HeroSpec(
+                id,
+                new String[]{id},
+                id,
+                "PINNED",
+                "Quick launch",
+                p[0], p[1], p[2], p[3]);
     }
 
     private void applyDisplayPrefs() {
@@ -435,6 +460,9 @@ public class MainActivity extends Activity {
             refreshWeatherAsync(false);
         }
         handler.postDelayed(weatherTicker, WEATHER_REFRESH_MS);
+        if (UpdateManager.shouldAutoCheck(prefs)) {
+            checkForUpdatesAsync(false);
+        }
     }
 
     @Override
@@ -610,11 +638,18 @@ public class MainActivity extends Activity {
 
         bar.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // Right: VPN Pill + Customize Pill + Settings Pill
+        // Right: Update Pill (when available) + VPN Pill + Customize Pill + Settings Pill
         LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.HORIZONTAL);
         right.setGravity(Gravity.CENTER_VERTICAL);
         right.setClipChildren(false);
+
+        updatePill = buildUpdatePill();
+        updatePill.setVisibility(View.GONE);
+        LinearLayout.LayoutParams updLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        updLp.rightMargin = dp(10);
+        right.addView(updatePill, updLp);
 
         vpnPill = buildVpnPill();
         right.addView(vpnPill, new LinearLayout.LayoutParams(
@@ -706,7 +741,38 @@ public class MainActivity extends Activity {
         return tv;
     }
 
-    private View buildHeroCard(HeroSpec spec, float focalX) {
+    private TextView buildUpdatePill() {
+        TextView tv = new TextView(this);
+        tv.setText("Update");
+        tv.setTextColor(0xFF34D399);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTypeface(TF_MEDIUM_BOLD);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(14), 0, dp(14), 0);
+        tv.setFocusable(true);
+        tv.setClickable(true);
+
+        GradientDrawable pillBg = createPillBackground();
+        pillBg.setColor(0x2210B981);
+        pillBg.setStroke(dp(1), 0x8834D399);
+        tv.setBackground(pillBg);
+
+        tv.setOnFocusChangeListener((v, hasFocus) -> {
+            pillBg.setColor(hasFocus ? 0xFF10B981 : 0x2210B981);
+            pillBg.setStroke(hasFocus ? dp(2) : dp(1), hasFocus ? 0xFFF8FAFC : 0x8834D399);
+            tv.setTextColor(hasFocus ? 0xFF06070B : 0xFF34D399);
+            animateScale(v, hasFocus ? 1.06f : 1.0f);
+            if (hasFocus) backdrop.animateTo(0xFF0F766E, 0.70f);
+        });
+        tv.setOnClickListener(v -> {
+            if (pendingUpdate != null) {
+                promptInstallUpdate(pendingUpdate);
+            }
+        });
+        return tv;
+    }
+
+    private View buildHeroCard(HeroSpec spec, float focalX, boolean compact) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(24), dp(22), dp(24), dp(22));
@@ -756,7 +822,7 @@ public class MainActivity extends Activity {
         TextView title = new TextView(this);
         title.setText(spec.title);
         title.setTextColor(0xFFF8FAFC);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 27);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 22 : 27);
         title.setTypeface(TF_MEDIUM);
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
@@ -957,8 +1023,81 @@ public class MainActivity extends Activity {
                     public void onDisplayPrefsChanged() {
                         applyDisplayPrefs();
                     }
+
+                    @Override
+                    public void onCheckForUpdatesNow() {
+                        checkForUpdatesAsync(true);
+                    }
                 });
         settingsDialog.show();
+    }
+
+    private void checkForUpdatesAsync(boolean userInitiated) {
+        if (updateInProgress) return;
+        if (userInitiated) {
+            Toast.makeText(this, "Checking GitHub for updates…", Toast.LENGTH_SHORT).show();
+        }
+        ioExecutor.execute(() -> {
+            UpdateManager.ReleaseInfo info = UpdateManager.checkLatestBlocking(this, prefs);
+            handler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (info != null) {
+                    pendingUpdate = info;
+                    updatePill.setText("Update " + info.tagName);
+                    updatePill.setVisibility(View.VISIBLE);
+                    if (userInitiated) {
+                        promptInstallUpdate(info);
+                    }
+                } else if (userInitiated) {
+                    Toast.makeText(this,
+                            "You're up to date (v" + UpdateManager.getCurrentVersionName(this) + ")",
+                            Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
+    }
+
+    private void promptInstallUpdate(UpdateManager.ReleaseInfo info) {
+        String msg = "A new version (" + info.tagName + ") is available from GitHub.";
+        if (!TextUtils.isEmpty(info.notes)) {
+            msg += "\n\n" + info.notes;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Launcher Update Available")
+                .setMessage(msg)
+                .setPositiveButton("Download & Install", (d, w) -> downloadAndInstallUpdate(info))
+                .setNegativeButton("Later", null)
+                .show();
+    }
+
+    private void downloadAndInstallUpdate(UpdateManager.ReleaseInfo info) {
+        if (updateInProgress) return;
+        updateInProgress = true;
+        updatePill.setText("Downloading…");
+        Toast.makeText(this, "Downloading " + info.tagName + "…", Toast.LENGTH_SHORT).show();
+
+        ioExecutor.execute(() -> {
+            boolean ok = UpdateManager.downloadApkBlocking(this, info.apkUrl);
+            handler.post(() -> {
+                updateInProgress = false;
+                if (isFinishing() || isDestroyed()) return;
+                updatePill.setText("Update " + info.tagName);
+                if (!ok) {
+                    Toast.makeText(this, "Update download failed", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                try {
+                    boolean launched = UpdateManager.launchInstaller(this);
+                    if (!launched) {
+                        Toast.makeText(this,
+                                "Allow 'Install unknown apps' for Home, then click Update again",
+                                Toast.LENGTH_LONG).show();
+                    }
+                } catch (Exception e) {
+                    Toast.makeText(this, "Could not launch installer", Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
     }
 
     private void refreshWeatherAsync(boolean forceLocationRefresh) {

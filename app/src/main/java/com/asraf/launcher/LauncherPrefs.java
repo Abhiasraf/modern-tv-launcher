@@ -32,6 +32,8 @@ public class LauncherPrefs {
     private static final String KEY_SHOW_VPN_PILL = "show_vpn_pill";
     private static final String KEY_HIDE_UNINSTALLED = "hide_uninstalled";
     private static final String KEY_CLOCK_MODE = "clock_mode"; // 0=auto, 1=12h, 2=24h
+    private static final String KEY_AUTO_UPDATE = "auto_update";
+    private static final String KEY_LAST_UPDATE_CHECK = "last_update_check";
 
     // Cached weather values for instant boot display
     private static final String KEY_CACHE_TEMP = "cache_temp";
@@ -56,8 +58,28 @@ public class LauncherPrefs {
         this.prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 
+    public static final int MIN_HERO_COUNT = 2;
+    public static final int MAX_HERO_COUNT = 4;
+
     public List<String> getHeroOrder() {
-        return readOrder(KEY_HERO_ORDER, DEFAULT_HERO_IDS);
+        String raw = prefs.getString(KEY_HERO_ORDER, null);
+        if (TextUtils.isEmpty(raw)) {
+            return new ArrayList<>(DEFAULT_HERO_IDS);
+        }
+        List<String> result = new ArrayList<>();
+        for (String part : raw.split(",")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty() && !result.contains(trimmed)) {
+                result.add(trimmed);
+            }
+        }
+        for (String d : DEFAULT_HERO_IDS) {
+            if (result.size() >= MIN_HERO_COUNT) break;
+            if (!result.contains(d)) result.add(d);
+        }
+        return result.size() > MAX_HERO_COUNT
+                ? new ArrayList<>(result.subList(0, MAX_HERO_COUNT))
+                : result;
     }
 
     public void setHeroOrder(List<String> order) {
@@ -226,6 +248,22 @@ public class LauncherPrefs {
 
     public void setClockMode(int mode) {
         prefs.edit().putInt(KEY_CLOCK_MODE, mode).apply();
+    }
+
+    public boolean isAutoUpdateEnabled() {
+        return prefs.getBoolean(KEY_AUTO_UPDATE, true);
+    }
+
+    public void setAutoUpdateEnabled(boolean value) {
+        prefs.edit().putBoolean(KEY_AUTO_UPDATE, value).apply();
+    }
+
+    public long getLastUpdateCheckTime() {
+        return prefs.getLong(KEY_LAST_UPDATE_CHECK, 0L);
+    }
+
+    public void setLastUpdateCheckTime(long timeMs) {
+        prefs.edit().putLong(KEY_LAST_UPDATE_CHECK, timeMs).apply();
     }
 
     public void resetDefaults() {

@@ -3,6 +3,9 @@ package com.asraf.launcher;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -21,12 +24,15 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * D-pad friendly OLED settings overlay for rearranging cards/apps, weather, and display preferences.
+ * D-pad friendly OLED settings overlay for rearranging/changing hero cards, apps, weather, updates, and display preferences.
  */
 public class LauncherSettingsDialog extends Dialog {
 
@@ -34,6 +40,7 @@ public class LauncherSettingsDialog extends Dialog {
         void onLayoutPrefsChanged();
         void onWeatherPrefsChanged(boolean forceLocationRefresh);
         void onDisplayPrefsChanged();
+        void onCheckForUpdatesNow();
     }
 
     private static final Typeface TF_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
@@ -101,8 +108,8 @@ public class LauncherSettingsDialog extends Dialog {
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(0, dp(4), 0, dp(24));
 
-        // --- Section 1: Rearrange Watch Now Cards ---
-        body.addView(buildSectionTitle("WATCH NOW ORDER"));
+        // --- Section 1: Rearrange & Change Watch Now Hero Cards (2–4) ---
+        body.addView(buildSectionTitle("WATCH NOW HERO CARDS (2–4)"));
         heroOrderContainer = new LinearLayout(getContext());
         heroOrderContainer.setOrientation(LinearLayout.VERTICAL);
         body.addView(heroOrderContainer);
@@ -161,7 +168,18 @@ public class LauncherSettingsDialog extends Dialog {
                     listener.onLayoutPrefsChanged();
                 }));
 
-        // --- Section 5: Reset ---
+        // --- Section 5: Updates ---
+        body.addView(buildSectionTitle("UPDATES"));
+        body.addView(buildToggleRow("Auto-Check for Updates", "Periodically check GitHub Releases for new launcher versions",
+                prefs.isAutoUpdateEnabled(), checked -> prefs.setAutoUpdateEnabled(checked)));
+        String ver = UpdateManager.getCurrentVersionName(getContext());
+        body.addView(buildChoiceRow("Check for Updates Now", "Current version: v" + ver + "  ·  GitHub Releases",
+                "Check", v -> {
+                    dismiss();
+                    listener.onCheckForUpdatesNow();
+                }, 0xFF34D399));
+
+        // --- Section 6: Reset ---
         body.addView(buildSectionTitle("RESET"));
         body.addView(buildActionRow("Reset All Settings to Defaults", "Restore original order, weather & display options",
                 "Reset", () -> {
@@ -199,7 +217,7 @@ public class LauncherSettingsDialog extends Dialog {
         for (int i = 0; i < order.size(); i++) {
             final int idx = i;
             final String id = order.get(i);
-            String label = heroLabels.containsKey(id) ? heroLabels.get(id) : id;
+            String label = resolveHeroDisplayName(id);
 
             LinearLayout row = buildRowContainer();
 
@@ -210,7 +228,10 @@ public class LauncherSettingsDialog extends Dialog {
             name.setTypeface(TF_MEDIUM);
             row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            View leftBtn = buildSmallChip("◀  Left", i > 0, () -> {
+            View changeBtn = buildSmallChip("Change App", true, () -> showHeroAppPicker(idx));
+            row.addView(changeBtn);
+
+            View leftBtn = buildSmallChip("◀", i > 0, () -> {
                 if (idx > 0) {
                     Collections.swap(order, idx, idx - 1);
                     prefs.setHeroOrder(order);
@@ -218,9 +239,12 @@ public class LauncherSettingsDialog extends Dialog {
                     rebuildHeroOrderList(id);
                 }
             });
-            row.addView(leftBtn);
+            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+            lLp.leftMargin = dp(8);
+            row.addView(leftBtn, lLp);
 
-            View rightBtn = buildSmallChip("Right  ▶", i < order.size() - 1, () -> {
+            View rightBtn = buildSmallChip("▶", i < order.size() - 1, () -> {
                 if (idx < order.size() - 1) {
                     Collections.swap(order, idx, idx + 1);
                     prefs.setHeroOrder(order);
@@ -233,12 +257,115 @@ public class LauncherSettingsDialog extends Dialog {
             rLp.leftMargin = dp(8);
             row.addView(rightBtn, rLp);
 
+            boolean canRemove = order.size() > LauncherPrefs.MIN_HERO_COUNT;
+            View removeBtn = buildSmallChip("Remove", canRemove, () -> {
+                if (order.size() > LauncherPrefs.MIN_HERO_COUNT) {
+                    order.remove(idx);
+                    prefs.setHeroOrder(order);
+                    listener.onLayoutPrefsChanged();
+                    rebuildHeroOrderList(order.get(Math.min(idx, order.size() - 1)));
+                }
+            });
+            LinearLayout.LayoutParams rmLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
+            rmLp.leftMargin = dp(8);
+            row.addView(removeBtn, rmLp);
+
             heroOrderContainer.addView(row, rowMarginLp());
 
             if (id.equals(focusId)) {
-                View target = (idx > 0) ? leftBtn : rightBtn;
-                target.post(target::requestFocus);
+                changeBtn.post(changeBtn::requestFocus);
             }
+        }
+
+        if (order.size() < LauncherPrefs.MAX_HERO_COUNT) {
+            View addRow = buildChoiceRow(
+                    "Add Hero Card",
+                    "Add another app to Watch Now (" + order.size() + " of " + LauncherPrefs.MAX_HERO_COUNT + ")",
+                    "+ Add",
+                    v -> showHeroAppPicker(-1),
+                    0xFF34D399);
+            heroOrderContainer.addView(addRow);
+        }
+    }
+
+    private String resolveHeroDisplayName(String id) {
+        if (heroLabels.containsKey(id)) return heroLabels.get(id);
+        try {
+            PackageManager pm = getContext().getPackageManager();
+            CharSequence cs = pm.getApplicationLabel(pm.getApplicationInfo(id, 0));
+            if (cs != null && cs.length() > 0) return cs.toString();
+        } catch (Exception ignored) {
+        }
+        return id;
+    }
+
+    private void showHeroAppPicker(int slotIndex) {
+        PackageManager pm = getContext().getPackageManager();
+        String selfPkg = getContext().getPackageName();
+
+        List<String> optionIds = new ArrayList<>();
+        List<String> optionLabels = new ArrayList<>();
+
+        // Built-in styled hero presets first
+        for (String builtInId : LauncherPrefs.DEFAULT_HERO_IDS) {
+            optionIds.add(builtInId);
+            String title = heroLabels.containsKey(builtInId) ? heroLabels.get(builtInId) : builtInId;
+            optionLabels.add(title + "  (Preset)");
+        }
+
+        // All installed TV / launchable apps
+        Map<String, String> installed = new LinkedHashMap<>();
+        collectLaunchableApps(pm, Intent.CATEGORY_LEANBACK_LAUNCHER, selfPkg, installed);
+        collectLaunchableApps(pm, Intent.CATEGORY_LAUNCHER, selfPkg, installed);
+
+        List<Map.Entry<String, String>> sorted = new ArrayList<>(installed.entrySet());
+        Collections.sort(sorted, Comparator.comparing(e -> e.getValue().toLowerCase()));
+        for (Map.Entry<String, String> e : sorted) {
+            optionIds.add(e.getKey());
+            optionLabels.add(e.getValue());
+        }
+
+        CharSequence[] items = optionLabels.toArray(new CharSequence[0]);
+        String dialogTitle = (slotIndex < 0)
+                ? "Add Watch Now Hero App"
+                : "Choose Hero Slot " + (slotIndex + 1);
+        new AlertDialog.Builder(getContext())
+                .setTitle(dialogTitle)
+                .setItems(items, (dialog, which) -> {
+                    String picked = optionIds.get(which);
+                    List<String> order = prefs.getHeroOrder();
+                    int existingIdx = order.indexOf(picked);
+                    if (slotIndex < 0) {
+                        if (existingIdx < 0 && order.size() < LauncherPrefs.MAX_HERO_COUNT) {
+                            order.add(picked);
+                        }
+                    } else if (existingIdx >= 0 && existingIdx != slotIndex) {
+                        Collections.swap(order, existingIdx, slotIndex);
+                    } else if (slotIndex < order.size()) {
+                        order.set(slotIndex, picked);
+                    }
+                    prefs.setHeroOrder(order);
+                    listener.onLayoutPrefsChanged();
+                    rebuildHeroOrderList(picked);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private static void collectLaunchableApps(PackageManager pm, String category,
+                                              String selfPkg, Map<String, String> out) {
+        Intent intent = new Intent(Intent.ACTION_MAIN);
+        intent.addCategory(category);
+        List<ResolveInfo> list = pm.queryIntentActivities(intent, 0);
+        if (list == null) return;
+        for (ResolveInfo ri : list) {
+            if (ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
+            String pkg = ri.activityInfo.packageName;
+            if (pkg.equals(selfPkg) || out.containsKey(pkg)) continue;
+            CharSequence cs = ri.loadLabel(pm);
+            String label = (cs != null && cs.length() > 0) ? cs.toString() : pkg;
+            out.put(pkg, label);
         }
     }
 
