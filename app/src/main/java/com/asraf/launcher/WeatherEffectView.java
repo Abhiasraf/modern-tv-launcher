@@ -282,7 +282,7 @@ public class WeatherEffectView extends View {
             shaderMatrix.setScale(scaleX, scaleY);
             shaderMatrix.postTranslate(x, y);
             cloudGradient.setLocalMatrix(shaderMatrix);
-            canvas.drawRect(0, 0, w, h * 0.54f, cloudPaint);
+            canvas.drawRect(0, 0, w, h, cloudPaint);
         }
     }
 
@@ -292,7 +292,7 @@ public class WeatherEffectView extends View {
         shaderMatrix.setScale(pulse, pulse);
         shaderMatrix.postTranslate(w * 0.88f, h * 0.06f);
         sunGradient.setLocalMatrix(shaderMatrix);
-        canvas.drawRect(0, 0, w, h * 0.72f, sunPaint);
+        canvas.drawRect(0, 0, w, h, sunPaint);
 
         // Three warm diagonal sunbeams
         strokePaint.setStrokeWidth(w * 0.062f);
