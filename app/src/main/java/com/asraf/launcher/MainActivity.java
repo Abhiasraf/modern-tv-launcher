@@ -28,7 +28,8 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.animation.DecelerateInterpolator;
+import android.view.animation.Interpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -78,7 +79,7 @@ public class MainActivity extends Activity {
     private static final Typeface TF_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private static final Typeface TF_MEDIUM_BOLD = Typeface.create("sans-serif-medium", Typeface.BOLD);
 
-    private final DecelerateInterpolator scaleInterpolator = new DecelerateInterpolator();
+    private final Interpolator moveInterpolator = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private final List<DynamicBinding> dynamicBindings = new ArrayList<>();
@@ -103,7 +104,7 @@ public class MainActivity extends Activity {
     private TextView vpnDot;
     private TextView vpnLabel;
     private View vpnPill;
-    private GradientDrawable vpnPillBg;
+    private RefractiveGlassDrawable vpnPillBg;
     private View offlinePill;
     private TextView updatePill;
     private View firstHeroCard;
@@ -330,8 +331,14 @@ public class MainActivity extends Activity {
 
         utilRow = new LinearLayout(this);
         utilRow.setOrientation(LinearLayout.HORIZONTAL);
+        utilRow.setGravity(Gravity.CENTER_VERTICAL);
+        utilRow.setPadding(dp(6), dp(5), dp(6), dp(5));
         utilRow.setClipChildren(false);
         utilRow.setClipToPadding(false);
+        utilRow.setElevation(dp(10));
+        utilRow.setBackground(new RefractiveGlassDrawable(
+                dp(99), dpF(1f), dpF(1.5f),
+                0x8A12141E, 0x8A12141E, 0, false));
 
         utilScroll.addView(utilRow, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -435,16 +442,24 @@ public class MainActivity extends Activity {
             if (alreadyInHero) continue;
             View pill = buildUtilityPill(spec);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(54));
-            if (visibleCount > 0) lp.leftMargin = dp(12);
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
+            if (visibleCount > 0) lp.leftMargin = dp(4);
             utilRow.addView(pill, lp);
             visibleCount++;
         }
 
+        if (visibleCount > 0) {
+            View dockSep = new View(this);
+            dockSep.setBackgroundColor(0x1EFFFFFF);
+            LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(dp(1), dp(22));
+            sepLp.leftMargin = dp(6);
+            sepLp.rightMargin = dp(6);
+            utilRow.addView(dockSep, sepLp);
+        }
+
         View allAppsPill = buildAllAppsPill();
         LinearLayout.LayoutParams allAppsLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(54));
-        if (visibleCount > 0) allAppsLp.leftMargin = dp(12);
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
         utilRow.addView(allAppsPill, allAppsLp);
 
         refreshAppsAsync();
@@ -678,15 +693,16 @@ public class MainActivity extends Activity {
         left.setGravity(Gravity.BOTTOM);
 
         clockView = new TextView(this);
-        clockView.setTextColor(0xFFF8FAFC);
-        clockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30);
+        clockView.setTextColor(0xFFF4F3F8);
+        clockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 32);
         clockView.setTypeface(TF_LIGHT);
+        clockView.setFontFeatureSettings("tnum");
         left.addView(clockView);
 
         dateView = new TextView(this);
-        dateView.setTextColor(0x99CBD5E1);
-        dateView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        dateView.setLetterSpacing(0.10f);
+        dateView.setTextColor(0x99E6E0E9);
+        dateView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        dateView.setLetterSpacing(0.14f);
         dateView.setTypeface(TF_REGULAR);
         LinearLayout.LayoutParams dateLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -694,45 +710,44 @@ public class MainActivity extends Activity {
         dateLp.bottomMargin = dp(5);
         left.addView(dateView, dateLp);
 
-        // Clickable Weather Readout next to date (opens 5-day + hourly forecast)
+        // Clickable Weather Capsule (Refractive Glass Tier 2)
         weatherBox = new LinearLayout(this);
         weatherBox.setOrientation(LinearLayout.HORIZONTAL);
         weatherBox.setGravity(Gravity.CENTER_VERTICAL);
-        weatherBox.setPadding(dp(12), dp(6), dp(14), dp(6));
+        weatherBox.setPadding(dp(14), 0, dp(14), 0);
         weatherBox.setFocusable(true);
         weatherBox.setClickable(true);
+        weatherBox.setElevation(dp(10));
         weatherBox.setVisibility(View.GONE);
 
-        GradientDrawable weatherBg = new GradientDrawable();
-        weatherBg.setCornerRadius(dp(99));
-        weatherBg.setColor(Color.TRANSPARENT);
+        RefractiveGlassDrawable weatherBg = createGlassCapsule(0xFF38BDF8);
         weatherBox.setBackground(weatherBg);
 
         weatherBox.setOnFocusChangeListener((v, hasFocus) -> {
-            weatherBg.setColor(hasFocus ? 0x26FFFFFF : Color.TRANSPARENT);
-            weatherBg.setStroke(hasFocus ? dp(2) : 0, hasFocus ? 0xFF6C8CFF : Color.TRANSPARENT);
+            weatherBg.setFocused(hasFocus);
             animateScale(v, hasFocus ? 1.05f : 1.0f);
-            if (hasFocus) backdrop.animateTo(0xFF0284C7, 0.34f);
+            if (hasFocus) backdrop.animateTo(0xFF0284C7, 0.32f);
         });
         weatherBox.setOnClickListener(v -> showWeatherForecastDialog());
 
         weatherSymbolView = new TextView(this);
-        weatherSymbolView.setTextColor(0xFFE2E8F0);
-        weatherSymbolView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        weatherSymbolView.setTextColor(0xFFF4F3F8);
+        weatherSymbolView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         weatherBox.addView(weatherSymbolView);
 
         weatherTempView = new TextView(this);
-        weatherTempView.setTextColor(0xFFF8FAFC);
-        weatherTempView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        weatherTempView.setTextColor(0xFFF4F3F8);
+        weatherTempView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         weatherTempView.setTypeface(TF_MEDIUM);
+        weatherTempView.setFontFeatureSettings("tnum");
         LinearLayout.LayoutParams tempLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tempLp.leftMargin = dp(6);
         weatherBox.addView(weatherTempView, tempLp);
 
         weatherDetailView = new TextView(this);
-        weatherDetailView.setTextColor(0x88CBD5E1);
-        weatherDetailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        weatherDetailView.setTextColor(0xAAE6E0E9);
+        weatherDetailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         weatherDetailView.setTypeface(TF_REGULAR);
         weatherDetailView.setSingleLine(true);
         weatherDetailView.setEllipsize(TextUtils.TruncateAt.END);
@@ -742,8 +757,8 @@ public class MainActivity extends Activity {
         weatherBox.addView(weatherDetailView, detLp);
 
         LinearLayout.LayoutParams wbLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        wbLp.leftMargin = dp(10);
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        wbLp.leftMargin = dp(16);
         wbLp.bottomMargin = dp(1);
         left.addView(weatherBox, wbLp);
 
@@ -809,15 +824,16 @@ public class MainActivity extends Activity {
         pill.setPadding(dp(14), 0, dp(14), 0);
         pill.setFocusable(true);
         pill.setClickable(true);
+        pill.setElevation(dp(10));
 
         vpnDot = new TextView(this);
         vpnDot.setText("●");
-        vpnDot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        vpnDot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8);
         pill.addView(vpnDot);
 
         vpnLabel = new TextView(this);
         vpnLabel.setText("VPN OFF");
-        vpnLabel.setTextColor(0xFFE2E8F0);
+        vpnLabel.setTextColor(0xD8F4F3F8);
         vpnLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         vpnLabel.setTypeface(TF_MEDIUM);
         LinearLayout.LayoutParams lblLp = new LinearLayout.LayoutParams(
@@ -825,15 +841,16 @@ public class MainActivity extends Activity {
         lblLp.leftMargin = dp(7);
         pill.addView(vpnLabel, lblLp);
 
-        vpnPillBg = createPillBackground();
-        updatePillBackground(vpnPillBg, false, 0xFF334155);
+        vpnPillBg = createGlassCapsule(0xFFF87171);
+        vpnPillBg.setInsetRingColor(0x66F87171);
         pill.setBackground(vpnPillBg);
 
         pill.setOnFocusChangeListener((v, hasFocus) -> {
-            updatePillBackground(vpnPillBg, hasFocus, vpnActive ? 0xFF34D399 : 0xFFF87171);
-            animateScale(v, hasFocus ? 1.06f : 1.0f);
+            vpnPillBg.setFocused(hasFocus);
+            vpnLabel.setTextColor(hasFocus ? 0xFFFFFFFF : 0xD8F4F3F8);
+            animateScale(v, hasFocus ? 1.05f : 1.0f);
             if (hasFocus) {
-                backdrop.animateTo(vpnActive ? 0xFF0F766E : 0xFF334155, 0.76f);
+                backdrop.animateTo(vpnActive ? 0xFF0F766E : 0xFF334155, 0.74f);
             }
         });
         pill.setOnClickListener(v -> launchPackage(PKG_SURFSHARK, "Surfshark VPN"));
@@ -844,21 +861,21 @@ public class MainActivity extends Activity {
         FrameLayout pill = new FrameLayout(this);
         pill.setFocusable(true);
         pill.setClickable(true);
+        pill.setElevation(dp(10));
 
         ImageView icon = new ImageView(this);
         icon.setImageResource(R.drawable.ic_power);
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(dp(16), dp(16));
+        FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(dp(15), dp(15));
         iconLp.gravity = Gravity.CENTER;
         pill.addView(icon, iconLp);
 
-        GradientDrawable pillBg = createPillBackground();
-        updatePillBackground(pillBg, false, 0xFF94A3B8);
+        RefractiveGlassDrawable pillBg = createGlassCapsule(0xFFE8A855);
         pill.setBackground(pillBg);
 
         pill.setOnFocusChangeListener((v, hasFocus) -> {
-            updatePillBackground(pillBg, hasFocus, 0xFFE2E8F0);
-            animateScale(v, hasFocus ? 1.08f : 1.0f);
+            pillBg.setFocused(hasFocus);
+            animateScale(v, hasFocus ? 1.06f : 1.0f);
             if (hasFocus) backdrop.animateTo(0xFF334155, 0.96f);
         });
         pill.setOnClickListener(v -> showPowerMenu());
@@ -868,22 +885,22 @@ public class MainActivity extends Activity {
     private View buildTopActionPill(String label, Runnable action, float focalX) {
         TextView tv = new TextView(this);
         tv.setText(label);
-        tv.setTextColor(0xFFE2E8F0);
+        tv.setTextColor(0xD8F4F3F8);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         tv.setTypeface(TF_MEDIUM);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(16), 0, dp(16), 0);
+        tv.setPadding(dp(15), 0, dp(15), 0);
         tv.setFocusable(true);
         tv.setClickable(true);
+        tv.setElevation(dp(10));
 
-        GradientDrawable pillBg = createPillBackground();
-        updatePillBackground(pillBg, false, 0xFF94A3B8);
+        RefractiveGlassDrawable pillBg = createGlassCapsule(0xFFD0BCFF);
         tv.setBackground(pillBg);
 
         tv.setOnFocusChangeListener((v, hasFocus) -> {
-            updatePillBackground(pillBg, hasFocus, 0xFFE2E8F0);
-            tv.setTextColor(hasFocus ? 0xFFFFFFFF : 0xFFCBD5E1);
-            animateScale(v, hasFocus ? 1.06f : 1.0f);
+            pillBg.setFocused(hasFocus);
+            tv.setTextColor(hasFocus ? 0xFFFFFFFF : 0xD8F4F3F8);
+            animateScale(v, hasFocus ? 1.05f : 1.0f);
             if (hasFocus) backdrop.animateTo(0xFF334155, focalX);
         });
         tv.setOnClickListener(v -> action.run());
@@ -965,12 +982,12 @@ public class MainActivity extends Activity {
     private View buildHeroCard(HeroSpec spec, float focalX, boolean compact) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(24), dp(22), dp(24), dp(22));
+        card.setPadding(dp(22), dp(20), dp(22), dp(18));
         card.setFocusable(true);
         card.setClickable(true);
         card.setElevation(dp(4));
 
-        // Top row: App icon + subtle category badge
+        // Top row: App icon in Studio Glass frame + quiet uppercase Hallmark label (no pill-in-pill)
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -979,12 +996,13 @@ public class MainActivity extends Activity {
         iconView.setScaleType(ImageView.ScaleType.FIT_CENTER);
         FrameLayout iconWrap = new FrameLayout(this);
         GradientDrawable iconBg = new GradientDrawable();
-        iconBg.setColor(0x28FFFFFF);
+        iconBg.setColor(0x16FFFFFF);
+        iconBg.setStroke(dp(1), 0x1EFFFFFF);
         iconBg.setCornerRadius(dp(14));
         iconWrap.setBackground(iconBg);
         iconWrap.setPadding(dp(8), dp(8), dp(8), dp(8));
-        iconWrap.addView(iconView, new FrameLayout.LayoutParams(dp(40), dp(40)));
-        topRow.addView(iconWrap, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        iconWrap.addView(iconView, new FrameLayout.LayoutParams(dp(38), dp(38)));
+        topRow.addView(iconWrap, new LinearLayout.LayoutParams(dp(54), dp(54)));
 
         topRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
 
@@ -992,13 +1010,8 @@ public class MainActivity extends Activity {
         badge.setText(spec.badge);
         badge.setTextColor(spec.accent);
         badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-        badge.setLetterSpacing(0.14f);
-        badge.setTypeface(TF_MEDIUM_BOLD);
-        badge.setPadding(dp(10), dp(5), dp(10), dp(5));
-        GradientDrawable badgeBg = new GradientDrawable();
-        badgeBg.setColor(Color.argb(38, Color.red(spec.accent), Color.green(spec.accent), Color.blue(spec.accent)));
-        badgeBg.setCornerRadius(dp(99));
-        badge.setBackground(badgeBg);
+        badge.setLetterSpacing(0.16f);
+        badge.setTypeface(TF_MEDIUM);
         topRow.addView(badge);
 
         card.addView(topRow, new LinearLayout.LayoutParams(
@@ -1011,8 +1024,8 @@ public class MainActivity extends Activity {
         // Title
         TextView title = new TextView(this);
         title.setText(spec.title);
-        title.setTextColor(0xFFF8FAFC);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 20 : 27);
+        title.setTextColor(0xFFF4F3F8);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 20 : 25);
         title.setTypeface(TF_MEDIUM);
         title.setMaxLines(compact ? 2 : 1);
         title.setEllipsize(TextUtils.TruncateAt.END);
@@ -1024,40 +1037,57 @@ public class MainActivity extends Activity {
         // Subtitle
         TextView subtitle = new TextView(this);
         subtitle.setText(spec.subtitle);
-        subtitle.setTextColor(0xB3CBD5E1);
-        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        subtitle.setTextColor(0xAAE6E0E9);
+        subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         subtitle.setSingleLine(true);
         subtitle.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         subLp.topMargin = dp(4);
-        subLp.bottomMargin = dp(16);
+        subLp.bottomMargin = dp(14);
         card.addView(subtitle, subLp);
 
-        // Bottom CTA pill
+        // Hairline editorial footer (1dp divider + Open ->)
+        View footerDivider = new View(this);
+        footerDivider.setBackgroundColor(0x16FFFFFF);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        divLp.bottomMargin = dp(10);
+        card.addView(footerDivider, divLp);
+
+        LinearLayout footerRow = new LinearLayout(this);
+        footerRow.setOrientation(LinearLayout.HORIZONTAL);
+        footerRow.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView cta = new TextView(this);
-        cta.setText("Open  →");
+        cta.setText("Open");
+        cta.setTextColor(0xB3E6E0E9);
         cta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         cta.setTypeface(TF_MEDIUM);
-        cta.setPadding(dp(14), dp(7), dp(14), dp(7));
-        card.addView(cta, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        footerRow.addView(cta, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        GradientDrawable bgUnfocused = createHeroBackground(spec, false);
-        GradientDrawable bgFocused = createHeroBackground(spec, true);
-        GradientDrawable ctaUnfocused = createCtaBackground(false);
-        GradientDrawable ctaFocused = createCtaBackground(true);
+        TextView arrow = new TextView(this);
+        arrow.setText("→");
+        arrow.setTextColor(0x77E6E0E9);
+        arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        footerRow.addView(arrow);
 
-        card.setBackground(bgUnfocused);
-        cta.setBackground(ctaUnfocused);
-        cta.setTextColor(0xB3E2E8F0);
+        card.addView(footerRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Refractive Cinema GlassDrawable (obsidian + HomeTone wash + caustic sheen + directional focus rim)
+        RefractiveGlassDrawable cardBg = new RefractiveGlassDrawable(
+                dp(20), dpF(1f), dpF(1.75f),
+                0xA811131D, 0xCC161926,
+                spec.accent, true);
+        card.setBackground(cardBg);
 
         card.setOnFocusChangeListener((v, hasFocus) -> {
-            card.setBackground(hasFocus ? bgFocused : bgUnfocused);
-            cta.setBackground(hasFocus ? ctaFocused : ctaUnfocused);
-            cta.setTextColor(hasFocus ? 0xFF090B12 : 0xB3E2E8F0);
-            animateScale(v, hasFocus ? 1.055f : 1.0f);
-            v.setElevation(hasFocus ? dp(18) : dp(4));
+            cardBg.setFocused(hasFocus);
+            cta.setTextColor(hasFocus ? 0xFFFFFFFF : 0xB3E6E0E9);
+            arrow.setTextColor(hasFocus ? spec.accent : 0x77E6E0E9);
+            animateScale(v, hasFocus ? 1.045f : 1.0f);
+            v.setElevation(hasFocus ? dp(22) : dp(4));
             if (hasFocus) {
                 backdrop.animateTo(spec.aura, focalX);
             }
@@ -1072,58 +1102,39 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    private GradientDrawable createHeroBackground(HeroSpec spec, boolean focused) {
-        GradientDrawable bg = new GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                new int[]{
-                        focused ? lighten(spec.gradTop, 1.35f) : spec.gradTop,
-                        focused ? lighten(spec.gradBottom, 1.25f) : spec.gradBottom
-                });
-        bg.setCornerRadius(dp(22));
-        bg.setStroke(focused ? dp(2) : dp(1), focused ? spec.accent : 0x22FFFFFF);
-        return bg;
-    }
-
-    private GradientDrawable createCtaBackground(boolean focused) {
-        GradientDrawable ctaBg = new GradientDrawable();
-        ctaBg.setCornerRadius(dp(99));
-        ctaBg.setColor(focused ? 0xFFF8FAFC : 0x1AFFFFFF);
-        return ctaBg;
-    }
-
     private View buildUtilityPill(UtilitySpec spec) {
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(dp(14), 0, dp(18), 0);
+        pill.setPadding(dp(12), 0, dp(16), 0);
         pill.setFocusable(true);
         pill.setClickable(true);
 
         ImageView icon = new ImageView(this);
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        pill.addView(icon, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        pill.addView(icon, new LinearLayout.LayoutParams(dp(28), dp(28)));
 
         TextView label = new TextView(this);
         label.setText(spec.label);
-        label.setTextColor(0xCCCBD5E1);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        label.setTextColor(0xC8E6E0E9);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         label.setTypeface(TF_MEDIUM);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = dp(12);
+        lp.leftMargin = dp(10);
         pill.addView(label, lp);
 
         DynamicBinding binding = new DynamicBinding(spec.candidatePkgs, spec.label, true, pill, label, icon);
         dynamicBindings.add(binding);
 
-        GradientDrawable pillBg = createPillBackground();
-        updatePillBackground(pillBg, false, 0xFF94A3B8);
-        pill.setBackground(pillBg);
+        RefractiveGlassDrawable focusBg = createDockItemDrawable(0xFFD0BCFF);
+        pill.setBackground(null);
 
         pill.setOnFocusChangeListener((v, hasFocus) -> {
-            updatePillBackground(pillBg, hasFocus, 0xFFE2E8F0);
-            label.setTextColor(hasFocus ? 0xFFFFFFFF : 0xCCCBD5E1);
-            animateScale(v, hasFocus ? 1.06f : 1.0f);
+            focusBg.setFocused(hasFocus);
+            pill.setBackground(hasFocus ? focusBg : null);
+            label.setTextColor(hasFocus ? 0xFFFFFFFF : 0xC8E6E0E9);
+            animateScale(v, hasFocus ? 1.045f : 1.0f);
             if (hasFocus) {
                 backdrop.animateTo(0xFF334155, 0.50f);
             }
@@ -1141,33 +1152,33 @@ public class MainActivity extends Activity {
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(dp(14), 0, dp(18), 0);
+        pill.setPadding(dp(12), 0, dp(16), 0);
         pill.setFocusable(true);
         pill.setClickable(true);
 
         ImageView icon = new ImageView(this);
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         icon.setImageResource(R.drawable.ic_apps_grid);
-        pill.addView(icon, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        pill.addView(icon, new LinearLayout.LayoutParams(dp(24), dp(24)));
 
         TextView label = new TextView(this);
         label.setText("All Apps");
-        label.setTextColor(0xCCCBD5E1);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        label.setTextColor(0xC8E6E0E9);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         label.setTypeface(TF_MEDIUM);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = dp(12);
+        lp.leftMargin = dp(10);
         pill.addView(label, lp);
 
-        GradientDrawable pillBg = createPillBackground();
-        updatePillBackground(pillBg, false, 0xFF94A3B8);
-        pill.setBackground(pillBg);
+        RefractiveGlassDrawable focusBg = createDockItemDrawable(0xFF7C5CFF);
+        pill.setBackground(null);
 
         pill.setOnFocusChangeListener((v, hasFocus) -> {
-            updatePillBackground(pillBg, hasFocus, 0xFF6C8CFF);
-            label.setTextColor(hasFocus ? 0xFFFFFFFF : 0xCCCBD5E1);
-            animateScale(v, hasFocus ? 1.06f : 1.0f);
+            focusBg.setFocused(hasFocus);
+            pill.setBackground(hasFocus ? focusBg : null);
+            label.setTextColor(hasFocus ? 0xFFFFFFFF : 0xC8E6E0E9);
+            animateScale(v, hasFocus ? 1.045f : 1.0f);
             if (hasFocus) {
                 backdrop.animateTo(0xFF4F46E5, 0.72f);
             }
@@ -1471,23 +1482,32 @@ public class MainActivity extends Activity {
         }
     }
 
+    private RefractiveGlassDrawable createGlassCapsule(int toneColor) {
+        return new RefractiveGlassDrawable(
+                dp(99), dpF(1f), dpF(1.5f),
+                0x8512141E, 0xCC1E2233,
+                toneColor, false);
+    }
+
+    private RefractiveGlassDrawable createDockItemDrawable(int toneColor) {
+        return new RefractiveGlassDrawable(
+                dp(99), dpF(1f), dpF(1.5f),
+                0x00000000, 0x30FFFFFF,
+                toneColor, false);
+    }
+
     private GradientDrawable createPillBackground() {
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(dp(99));
         return bg;
     }
 
-    private void updatePillBackground(GradientDrawable bg, boolean focused, int strokeColor) {
-        bg.setColor(focused ? 0x33FFFFFF : 0x16FFFFFF);
-        bg.setStroke(focused ? dp(2) : dp(1), focused ? strokeColor : 0x22FFFFFF);
-    }
-
     private void animateScale(View v, float target) {
         v.animate()
                 .scaleX(target)
                 .scaleY(target)
-                .setDuration(150)
-                .setInterpolator(scaleInterpolator)
+                .setDuration(180)
+                .setInterpolator(moveInterpolator)
                 .start();
     }
 
@@ -1518,7 +1538,7 @@ public class MainActivity extends Activity {
         vpnActive = active;
         vpnDot.setTextColor(active ? 0xFF34D399 : 0xFFF87171);
         vpnLabel.setText(active ? "VPN ON" : "VPN OFF");
-        updatePillBackground(vpnPillBg, vpnPill.hasFocus(), active ? 0xFF34D399 : 0xFFF87171);
+        vpnPillBg.setInsetRingColor(active ? 0x7234D399 : 0x66F87171);
     }
 
     private void refreshAppsAsync() {
@@ -1611,5 +1631,10 @@ public class MainActivity extends Activity {
     private int dp(int value) {
         return Math.round(TypedValue.applyDimension(
                 TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
+    }
+
+    private float dpF(float value) {
+        return TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics());
     }
 }
