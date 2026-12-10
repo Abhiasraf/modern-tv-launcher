@@ -243,11 +243,15 @@ public class MainActivity extends Activity {
         final String id;
         final String[] candidatePkgs;
         final String label;
+        final int accent;
+        final int aura;
 
-        UtilitySpec(String id, String[] candidatePkgs, String label) {
+        UtilitySpec(String id, String[] candidatePkgs, String label, int accent, int aura) {
             this.id = id;
             this.candidatePkgs = candidatePkgs;
             this.label = label;
+            this.accent = accent;
+            this.aura = aura;
         }
     }
 
@@ -397,11 +401,11 @@ public class MainActivity extends Activity {
                 "Movies, live TV & series",
                 0xFF101938, 0xFF0A0D1C, 0xFF6C8CFF, 0xFF4F46E5));
 
-        utilCatalog.put("tapovision", new UtilitySpec("tapovision", new String[]{PKG_TAPOVISION}, "Tapo Vision"));
-        utilCatalog.put("youtube", new UtilitySpec("youtube", new String[]{PKG_YOUTUBE}, "YouTube"));
-        utilCatalog.put("surfshark", new UtilitySpec("surfshark", new String[]{PKG_SURFSHARK}, "Surfshark VPN"));
-        utilCatalog.put("mxplayer", new UtilitySpec("mxplayer", new String[]{PKG_MXPLAYER_PRO, PKG_MXPLAYER}, "MX Player"));
-        utilCatalog.put("playstore", new UtilitySpec("playstore", new String[]{PKG_PLAYSTORE}, "Play Store"));
+        utilCatalog.put("tapovision", new UtilitySpec("tapovision", new String[]{PKG_TAPOVISION}, "Tapo Vision", 0xFFA78BFA, 0xFF6D28D9));
+        utilCatalog.put("youtube", new UtilitySpec("youtube", new String[]{PKG_YOUTUBE}, "YouTube", 0xFFFF4D5E, 0xFFB91C1C));
+        utilCatalog.put("surfshark", new UtilitySpec("surfshark", new String[]{PKG_SURFSHARK}, "Surfshark VPN", 0xFF2DD4BF, 0xFF0F766E));
+        utilCatalog.put("mxplayer", new UtilitySpec("mxplayer", new String[]{PKG_MXPLAYER_PRO, PKG_MXPLAYER}, "MX Player", 0xFF60A5FA, 0xFF1D4ED8));
+        utilCatalog.put("playstore", new UtilitySpec("playstore", new String[]{PKG_PLAYSTORE}, "Play Store", 0xFF34D399, 0xFF047857));
     }
 
     private void rebuildAppRows() {
@@ -427,7 +431,7 @@ public class MainActivity extends Activity {
 
         List<String> utilOrder = prefs.getUtilOrder();
         Set<String> hidden = prefs.getHiddenUtils();
-        int visibleCount = 0;
+        List<UtilitySpec> visibleUtils = new ArrayList<>();
         for (String id : utilOrder) {
             if (hidden.contains(id)) continue;
             UtilitySpec spec = resolveUtilSpec(id);
@@ -439,16 +443,22 @@ public class MainActivity extends Activity {
                     break;
                 }
             }
-            if (alreadyInHero) continue;
-            View pill = buildUtilityPill(spec);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
-            if (visibleCount > 0) lp.leftMargin = dp(4);
-            utilRow.addView(pill, lp);
-            visibleCount++;
+            if (!alreadyInHero) {
+                visibleUtils.add(spec);
+            }
         }
 
-        if (visibleCount > 0) {
+        int totalDockItems = visibleUtils.size() + 1; // +1 for All Apps
+        for (int i = 0; i < visibleUtils.size(); i++) {
+            float dockFocalX = Math.max(0.12f, Math.min(0.88f, (i + 0.5f) / totalDockItems));
+            View pill = buildUtilityPill(visibleUtils.get(i), dockFocalX);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
+            if (i > 0) lp.leftMargin = dp(4);
+            utilRow.addView(pill, lp);
+        }
+
+        if (!visibleUtils.isEmpty()) {
             View dockSep = new View(this);
             dockSep.setBackgroundColor(0x1EFFFFFF);
             LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(dp(1), dp(22));
@@ -457,7 +467,8 @@ public class MainActivity extends Activity {
             utilRow.addView(dockSep, sepLp);
         }
 
-        View allAppsPill = buildAllAppsPill();
+        float allAppsFocalX = Math.max(0.12f, Math.min(0.88f, (totalDockItems - 0.5f) / totalDockItems));
+        View allAppsPill = buildAllAppsPill(allAppsFocalX);
         LinearLayout.LayoutParams allAppsLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
         utilRow.addView(allAppsPill, allAppsLp);
@@ -503,7 +514,9 @@ public class MainActivity extends Activity {
     private UtilitySpec resolveUtilSpec(String id) {
         UtilitySpec builtIn = utilCatalog.get(id);
         if (builtIn != null) return builtIn;
-        return new UtilitySpec(id, new String[]{id}, id);
+        int paletteIdx = Math.abs(id.hashCode()) % CUSTOM_HERO_PALETTES.length;
+        int[] p = CUSTOM_HERO_PALETTES[paletteIdx];
+        return new UtilitySpec(id, new String[]{id}, id, p[2], p[3]);
     }
 
     private void applyDisplayPrefs() {
@@ -726,7 +739,7 @@ public class MainActivity extends Activity {
         weatherBox.setOnFocusChangeListener((v, hasFocus) -> {
             weatherBg.setFocused(hasFocus);
             animateScale(v, hasFocus ? 1.05f : 1.0f);
-            if (hasFocus) backdrop.animateTo(0xFF0284C7, 0.32f);
+            if (hasFocus) backdrop.animateTo(0xFF0284C7, 0.32f, 0.12f);
         });
         weatherBox.setOnClickListener(v -> showWeatherForecastDialog());
 
@@ -850,7 +863,7 @@ public class MainActivity extends Activity {
             vpnLabel.setTextColor(hasFocus ? 0xFFFFFFFF : 0xD8F4F3F8);
             animateScale(v, hasFocus ? 1.05f : 1.0f);
             if (hasFocus) {
-                backdrop.animateTo(vpnActive ? 0xFF0F766E : 0xFF334155, 0.74f);
+                backdrop.animateTo(vpnActive ? 0xFF0F766E : 0xFF991B1B, 0.72f, 0.12f);
             }
         });
         pill.setOnClickListener(v -> launchPackage(PKG_SURFSHARK, "Surfshark VPN"));
@@ -876,7 +889,7 @@ public class MainActivity extends Activity {
         pill.setOnFocusChangeListener((v, hasFocus) -> {
             pillBg.setFocused(hasFocus);
             animateScale(v, hasFocus ? 1.06f : 1.0f);
-            if (hasFocus) backdrop.animateTo(0xFF334155, 0.96f);
+            if (hasFocus) backdrop.animateTo(0xFFB45309, 0.94f, 0.12f);
         });
         pill.setOnClickListener(v -> showPowerMenu());
         return pill;
@@ -901,7 +914,7 @@ public class MainActivity extends Activity {
             pillBg.setFocused(hasFocus);
             tv.setTextColor(hasFocus ? 0xFFFFFFFF : 0xD8F4F3F8);
             animateScale(v, hasFocus ? 1.05f : 1.0f);
-            if (hasFocus) backdrop.animateTo(0xFF334155, focalX);
+            if (hasFocus) backdrop.animateTo(0xFF4F46E5, focalX, 0.12f);
         });
         tv.setOnClickListener(v -> action.run());
         return tv;
@@ -1102,7 +1115,7 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    private View buildUtilityPill(UtilitySpec spec) {
+    private View buildUtilityPill(UtilitySpec spec, float dockFocalX) {
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
@@ -1127,7 +1140,7 @@ public class MainActivity extends Activity {
         DynamicBinding binding = new DynamicBinding(spec.candidatePkgs, spec.label, true, pill, label, icon);
         dynamicBindings.add(binding);
 
-        RefractiveGlassDrawable focusBg = createDockItemDrawable(0xFFD0BCFF);
+        RefractiveGlassDrawable focusBg = createDockItemDrawable(spec.accent);
         pill.setBackground(null);
 
         pill.setOnFocusChangeListener((v, hasFocus) -> {
@@ -1136,7 +1149,7 @@ public class MainActivity extends Activity {
             label.setTextColor(hasFocus ? 0xFFFFFFFF : 0xC8E6E0E9);
             animateScale(v, hasFocus ? 1.045f : 1.0f);
             if (hasFocus) {
-                backdrop.animateTo(0xFF334155, 0.50f);
+                backdrop.animateTo(spec.aura, dockFocalX, 0.86f);
             }
         });
         pill.setOnClickListener(v -> launchPackage(binding.resolvedPkg, spec.label));
@@ -1148,7 +1161,7 @@ public class MainActivity extends Activity {
         return pill;
     }
 
-    private View buildAllAppsPill() {
+    private View buildAllAppsPill(float dockFocalX) {
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
@@ -1180,7 +1193,7 @@ public class MainActivity extends Activity {
             label.setTextColor(hasFocus ? 0xFFFFFFFF : 0xC8E6E0E9);
             animateScale(v, hasFocus ? 1.045f : 1.0f);
             if (hasFocus) {
-                backdrop.animateTo(0xFF4F46E5, 0.72f);
+                backdrop.animateTo(0xFF4F46E5, dockFocalX, 0.86f);
             }
         });
         pill.setOnClickListener(v -> showAllAppsDialog());
@@ -1491,9 +1504,9 @@ public class MainActivity extends Activity {
 
     private RefractiveGlassDrawable createDockItemDrawable(int toneColor) {
         return new RefractiveGlassDrawable(
-                dp(99), dpF(1f), dpF(1.5f),
-                0x00000000, 0x30FFFFFF,
-                toneColor, false);
+                dp(99), dpF(1f), dpF(1.75f),
+                0x00000000, 0xCC161926,
+                toneColor, true);
     }
 
     private GradientDrawable createPillBackground() {

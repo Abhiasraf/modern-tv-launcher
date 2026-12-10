@@ -13,18 +13,19 @@ import android.view.animation.DecelerateInterpolator;
 
 public class AmbientBackdropView extends View {
     private static final int BASE_COLOR = 0xFF06070B;
-    private static final float[] PRIMARY_STOPS = new float[]{0f, 0.45f, 1f};
-    private static final int[] SECONDARY_COLORS = new int[]{0x221E293B, 0x0006070B};
-    private static final float[] SECONDARY_STOPS = new float[]{0f, 1f};
+    private static final float[] PRIMARY_STOPS = new float[]{0f, 0.30f, 0.62f, 1f};
+    private static final int[] SECONDARY_COLORS = new int[]{0x1E1E293B, 0x0A1E293B, 0x0006070B};
+    private static final float[] SECONDARY_STOPS = new float[]{0f, 0.50f, 1f};
 
-    private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint secondaryPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final int[] primaryColors = new int[]{0, 0, 0x0006070B};
+    private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+    private final Paint secondaryPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+    private final int[] primaryColors = new int[]{0, 0, 0, 0x0006070B};
     private final Matrix secondaryMatrix = new Matrix();
     private final DecelerateInterpolator interpolator = new DecelerateInterpolator();
 
     private int currentColor = 0xFFB91C1C;
     private float focalX = 0.22f;
+    private float focalY = 0.38f;
     private boolean glowEnabled = true;
     private ValueAnimator animator;
 
@@ -32,6 +33,7 @@ public class AmbientBackdropView extends View {
     private int cachedH = -1;
     private int cachedColor = Integer.MIN_VALUE;
     private float cachedFocalX = Float.NaN;
+    private float cachedFocalY = Float.NaN;
     private RadialGradient secondaryGradient;
 
     public AmbientBackdropView(Context context) {
@@ -49,26 +51,35 @@ public class AmbientBackdropView extends View {
     }
 
     public void animateTo(int targetColor, float targetFocalX) {
+        animateTo(targetColor, targetFocalX, 0.38f);
+    }
+
+    public void animateTo(int targetColor, float targetFocalX, float targetFocalY) {
         if (!glowEnabled) {
             currentColor = targetColor;
             focalX = targetFocalX;
+            focalY = targetFocalY;
             return;
         }
-        if (targetColor == currentColor && Math.abs(targetFocalX - focalX) < 0.001f) {
+        if (targetColor == currentColor
+                && Math.abs(targetFocalX - focalX) < 0.001f
+                && Math.abs(targetFocalY - focalY) < 0.001f) {
             return;
         }
         final int startColor = currentColor;
         final float startX = focalX;
+        final float startY = focalY;
         if (animator != null) {
             animator.cancel();
         }
         animator = ValueAnimator.ofFloat(0f, 1f);
-        animator.setDuration(380);
+        animator.setDuration(360);
         animator.setInterpolator(interpolator);
         animator.addUpdateListener(anim -> {
             float f = (float) anim.getAnimatedValue();
             currentColor = blendColor(startColor, targetColor, f);
             focalX = startX + (targetFocalX - startX) * f;
+            focalY = startY + (targetFocalY - startY) * f;
             invalidate();
         });
         animator.start();
@@ -101,18 +112,19 @@ public class AmbientBackdropView extends View {
         canvas.drawColor(BASE_COLOR);
         if (!glowEnabled) return;
 
-        float radius = Math.max(w, h) * 0.68f;
+        float radius = Math.max(w, h) * 0.72f;
         boolean sizeChanged = (w != cachedW || h != cachedH);
 
-        // Rebuild primary shader only when size, color, or focal point changed
-        if (sizeChanged || currentColor != cachedColor || focalX != cachedFocalX) {
+        if (sizeChanged || currentColor != cachedColor
+                || focalX != cachedFocalX || focalY != cachedFocalY) {
             float cx = w * focalX;
-            float cy = h * 0.36f;
+            float cy = h * focalY;
             int r = Color.red(currentColor);
             int g = Color.green(currentColor);
             int b = Color.blue(currentColor);
-            primaryColors[0] = Color.argb(95, r, g, b);
-            primaryColors[1] = Color.argb(32, r, g, b);
+            primaryColors[0] = Color.argb(104, r, g, b);
+            primaryColors[1] = Color.argb(52, r, g, b);
+            primaryColors[2] = Color.argb(16, r, g, b);
             glowPaint.setShader(new RadialGradient(
                     cx, cy, radius,
                     primaryColors,
@@ -127,19 +139,17 @@ public class AmbientBackdropView extends View {
                         Shader.TileMode.CLAMP);
                 secondaryPaint.setShader(secondaryGradient);
             }
-            secondaryMatrix.setTranslate(w * (1f - focalX), h * 0.92f);
+            secondaryMatrix.setTranslate(w * (1f - focalX), h * (1f - focalY * 0.6f));
             secondaryGradient.setLocalMatrix(secondaryMatrix);
 
             cachedW = w;
             cachedH = h;
             cachedColor = currentColor;
             cachedFocalX = focalX;
+            cachedFocalY = focalY;
         }
 
-        // Primary ambient aura centered over the focused hero card
         canvas.drawRect(0, 0, w, h, glowPaint);
-
-        // Subtle opposite-corner cool depth vignette
         canvas.drawRect(0, 0, w, h, secondaryPaint);
     }
 }
