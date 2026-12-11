@@ -39,8 +39,8 @@ public class WeatherEffectView extends View {
     private static final long FRAME_DELAY_MS = 33L; // ~30 fps
 
     private static final float[] RAY_OFFSETS = new float[]{-0.42f, -0.22f, -0.04f, 0.15f, 0.34f};
-    private static final float[] RAY_SPREADS = new float[]{0.090f, 0.075f, 0.115f, 0.080f, 0.095f};
-    private static final float[] RAY_ALPHAS = new float[]{0.12f, 0.10f, 0.16f, 0.10f, 0.12f};
+    private static final float[] RAY_SPREADS = new float[]{0.085f, 0.070f, 0.105f, 0.075f, 0.090f};
+    private static final float[] RAY_ALPHAS = new float[]{0.075f, 0.062f, 0.100f, 0.062f, 0.075f};
 
     // Multi-lobe cloud definitions: {dx, dy, radiusScale}
     private static final float[][][] CLOUD_LOBES = new float[][][]{
@@ -83,7 +83,7 @@ public class WeatherEffectView extends View {
 
     // Storm lightning state
     private float lightningAlpha = 0f;
-    private float nextLightningAt = 3.2f;
+    private float nextLightningAt = 6.5f;
     private final float[] boltX = new float[9];
     private final float[] boltY = new float[9];
     private boolean hasBolt = false;
@@ -215,7 +215,7 @@ public class WeatherEffectView extends View {
                 triggerLightning(getWidth(), getHeight());
             }
             if (lightningAlpha > 0.01f) {
-                lightningAlpha *= 0.80f;
+                lightningAlpha *= 0.78f;
                 if (callback != null) callback.onLightningFlash(lightningAlpha > 0.02f ? lightningAlpha : 0f);
                 if (lightningAlpha <= 0.01f) lightningAlpha = 0f;
             }
@@ -259,7 +259,7 @@ public class WeatherEffectView extends View {
 
     private void triggerLightning(int w, int h) {
         lightningAlpha = 1.0f;
-        nextLightningAt = elapsedSec + 4.8f + random.nextFloat() * 4.8f;
+        nextLightningAt = elapsedSec + 9.0f + random.nextFloat() * 9.0f;
         float bx = w * (0.20f + random.nextFloat() * 0.60f);
         float by = 0f;
         boltX[0] = bx;
@@ -294,19 +294,19 @@ public class WeatherEffectView extends View {
         }
 
         if (condition == WeatherManager.Condition.CLOUDY) {
-            drawProminentClouds(canvas, w, h, night, 1.0f);
+            drawProminentClouds(canvas, w, h, night, 0.80f);
         } else if (condition == WeatherManager.Condition.STORM) {
-            drawProminentClouds(canvas, w, h, true, 1.15f);
-            drawRainLines(canvas, w, h, 14f, 28f, 16f, true);
+            drawProminentClouds(canvas, w, h, true, 0.85f);
+            drawRainLines(canvas, w, h, 11f, 20f, 12f, true);
             drawLightning(canvas, w, h);
         } else if (condition == WeatherManager.Condition.RAIN) {
-            drawProminentClouds(canvas, w, h, night, 0.85f);
-            drawRainLines(canvas, w, h, windy ? 11f : 7f, 24f, 14f, false);
+            drawProminentClouds(canvas, w, h, night, 0.65f);
+            drawRainLines(canvas, w, h, windy ? 9f : 6f, 18f, 10f, false);
         } else if (condition == WeatherManager.Condition.SNOW) {
-            drawProminentClouds(canvas, w, h, night, 0.72f);
+            drawProminentClouds(canvas, w, h, night, 0.55f);
             drawSnow(canvas, w, h);
         } else if (condition == WeatherManager.Condition.WIND) {
-            drawProminentClouds(canvas, w, h, night, 0.55f);
+            drawProminentClouds(canvas, w, h, night, 0.45f);
             drawWind(canvas, w, h);
         }
     }
@@ -324,13 +324,13 @@ public class WeatherEffectView extends View {
         int gC = Math.round(244 - goldenFactor * 52);
         int bC = Math.round(206 - goldenFactor * 96);
 
-        // 1. Warm atmospheric sun bloom
+        // 1. Warm atmospheric sun bloom (subtle)
         fillPaint.setShader(new RadialGradient(
-                sunX, sunY, maxD * 0.54f * pulse,
+                sunX, sunY, maxD * 0.50f * pulse,
                 new int[]{
-                        Color.argb(86, rC, gC, bC),
-                        Color.argb(40, rC, Math.round(gC * 0.92f), Math.round(bC * 0.72f)),
-                        Color.argb(10, 245, 158, 11),
+                        Color.argb(54, rC, gC, bC),
+                        Color.argb(24, rC, Math.round(gC * 0.92f), Math.round(bC * 0.72f)),
+                        Color.argb(6, 245, 158, 11),
                         0x00F59E0B
                 },
                 new float[]{0f, 0.28f, 0.65f, 1f},
@@ -374,10 +374,10 @@ public class WeatherEffectView extends View {
         rayPaint.setShader(null);
 
         // 3. Sunlit floating golden dust motes
-        for (int i = 0; i < 30; i++) {
+        for (int i = 0; i < 20; i++) {
             float tw = 0.45f + 0.55f * (float) Math.sin(elapsedSec * 1.1f + pPhase[i]);
-            fillPaint.setColor(Color.argb(Math.round(62 * tw), rC, gC, bC));
-            canvas.drawCircle(px[i] * w, py[i] * h, 1.2f + pSize[i] * 1.1f, fillPaint);
+            fillPaint.setColor(Color.argb(Math.round(40 * tw), rC, gC, bC));
+            canvas.drawCircle(px[i] * w, py[i] * h, 1.1f + pSize[i] * 0.9f, fillPaint);
         }
     }
 
@@ -390,7 +390,7 @@ public class WeatherEffectView extends View {
             float tw = 0.35f + 0.65f * (float) Math.pow(rawSin, 1.6);
             boolean bright = (i < 12);
             float r = bright ? (1.8f + pSize[i] * 1.0f) : (0.9f + pSize[i] * 0.75f);
-            int alpha = Math.min(255, Math.round((bright ? (0.38f + 0.58f * tw) : (0.18f + 0.46f * tw)) * 255f));
+            int alpha = Math.min(255, Math.round((bright ? (0.30f + 0.46f * tw) : (0.14f + 0.36f * tw)) * 255f));
             fillPaint.setColor((i % 5 == 0)
                     ? Color.argb(alpha, 219, 234, 254)
                     : Color.argb(alpha, 255, 252, 240));
@@ -436,10 +436,10 @@ public class WeatherEffectView extends View {
 
         // Moonlit atmospheric halo
         fillPaint.setShader(new RadialGradient(
-                mx, my, mr * (5.2f + illum * 3.5f),
+                mx, my, mr * (4.6f + illum * 2.8f),
                 new int[]{
-                        Color.argb(Math.round((0.10f + 0.26f * illum) * 255f), 226, 238, 255),
-                        Color.argb(Math.round((0.04f + 0.10f * illum) * 255f), 186, 214, 255),
+                        Color.argb(Math.round((0.08f + 0.18f * illum) * 255f), 226, 238, 255),
+                        Color.argb(Math.round((0.03f + 0.07f * illum) * 255f), 186, 214, 255),
                         0x0094B8F0
                 },
                 new float[]{0f, 0.35f, 1f},
@@ -498,7 +498,7 @@ public class WeatherEffectView extends View {
     }
 
     private void drawProminentClouds(Canvas canvas, int w, int h, boolean night, float densityMul) {
-        float baseR = Math.min(w, h) * 0.115f;
+        float baseR = Math.min(w, h) * 0.095f;
         for (int i = 0; i < CLOUD_COUNT; i++) {
             float x = cx[i] * w;
             float y = cy[i] * h;
@@ -507,14 +507,14 @@ public class WeatherEffectView extends View {
             for (float[] lb : lobes) {
                 float lx = x + lb[0] * sc;
                 float ly = y + lb[1] * sc;
-                float lr = lb[2] * sc * 1.25f;
-                int aTop = Math.min(255, Math.round((night ? 0.24f : 0.34f) * densityMul * 255f));
-                int aMid = Math.min(255, Math.round((night ? 0.12f : 0.18f) * densityMul * 255f));
+                float lr = lb[2] * sc * 1.18f;
+                int aTop = Math.min(255, Math.round((night ? 0.10f : 0.14f) * densityMul * 255f));
+                int aMid = Math.min(255, Math.round((night ? 0.045f : 0.065f) * densityMul * 255f));
                 fillPaint.setShader(new RadialGradient(
                         lx, ly - lr * 0.22f, lr,
                         night
-                                ? new int[]{Color.argb(aTop, 196, 214, 236), Color.argb(aMid, 120, 142, 170), 0x003C4C62}
-                                : new int[]{Color.argb(aTop, 241, 245, 249), Color.argb(aMid, 203, 213, 225), 0x0094A3B8},
+                                ? new int[]{Color.argb(aTop, 186, 206, 230), Color.argb(aMid, 110, 134, 162), 0x003C4C62}
+                                : new int[]{Color.argb(aTop, 236, 242, 248), Color.argb(aMid, 196, 208, 222), 0x0094A3B8},
                         new float[]{0f, 0.52f, 1f},
                         Shader.TileMode.CLAMP));
                 canvas.drawCircle(lx, ly, lr, fillPaint);
@@ -524,20 +524,21 @@ public class WeatherEffectView extends View {
     }
 
     private void drawRainLines(Canvas canvas, int w, int h, float dx, float baseLen, float varLen, boolean storm) {
-        for (int i = 0; i < PARTICLE_COUNT; i++) {
+        int count = storm ? 46 : 36;
+        for (int i = 0; i < count; i++) {
             float x = px[i] * w;
             float y = py[i] * h;
             float len = baseLen + pSize[i] * varLen;
-            int alpha = Math.min(255, Math.round(((storm ? 0.22f : 0.18f) + (i % 5) * 0.042f) * 255f));
-            strokePaint.setStrokeWidth(1.2f + pSize[i] * 0.55f);
-            strokePaint.setColor(Color.argb(alpha, 202, 230, 255));
+            int alpha = Math.min(255, Math.round(((storm ? 0.10f : 0.085f) + (i % 5) * 0.020f) * 255f));
+            strokePaint.setStrokeWidth(0.85f + pSize[i] * 0.32f);
+            strokePaint.setColor(Color.argb(alpha, 198, 226, 255));
             canvas.drawLine(x, y, x + dx, y + len, strokePaint);
         }
     }
 
     private void drawLightning(Canvas canvas, int w, int h) {
         if (lightningAlpha <= 0.01f) return;
-        fillPaint.setColor(Color.argb(Math.round(lightningAlpha * 72f), 218, 234, 255));
+        fillPaint.setColor(Color.argb(Math.round(lightningAlpha * 24f), 212, 230, 255));
         canvas.drawRect(0, 0, w, h, fillPaint);
 
         if (hasBolt) {
@@ -546,73 +547,73 @@ public class WeatherEffectView extends View {
             for (int i = 1; i < boltX.length; i++) {
                 boltPath.lineTo(boltX[i], boltY[i]);
             }
-            // Outer blue-white glow
-            boltPaint.setStrokeWidth(7.5f);
-            boltPaint.setColor(Color.argb(Math.round(lightningAlpha * 95f), 147, 197, 253));
+            // Soft distant blue-white glow
+            boltPaint.setStrokeWidth(4.5f);
+            boltPaint.setColor(Color.argb(Math.round(lightningAlpha * 42f), 147, 197, 253));
             canvas.drawPath(boltPath, boltPaint);
-            // Crisp white core
-            boltPaint.setStrokeWidth(2.6f);
-            boltPaint.setColor(Color.argb(Math.round(lightningAlpha * 238f), 245, 250, 255));
+            // Subtle crisp core
+            boltPaint.setStrokeWidth(1.6f);
+            boltPaint.setColor(Color.argb(Math.round(lightningAlpha * 128f), 240, 248, 255));
             canvas.drawPath(boltPath, boltPaint);
         }
     }
 
     private void drawSnow(Canvas canvas, int w, int h) {
-        // Icy horizon frost mist
+        // Subtle icy horizon frost mist
         fillPaint.setShader(new LinearGradient(
-                0f, h * 0.72f, 0f, h,
-                0x00DBEAFE, 0x24DBEAFE, Shader.TileMode.CLAMP));
-        canvas.drawRect(0f, h * 0.72f, w, h, fillPaint);
+                0f, h * 0.76f, 0f, h,
+                0x00DBEAFE, 0x14DBEAFE, Shader.TileMode.CLAMP));
+        canvas.drawRect(0f, h * 0.76f, w, h, fillPaint);
         fillPaint.setShader(null);
 
-        for (int i = 0; i < PARTICLE_COUNT; i++) {
+        for (int i = 0; i < 44; i++) {
             int depth = (i % 6 == 0) ? 2 : (i % 3 == 0 ? 1 : 0);
-            float rad = (depth == 2) ? (4.0f + pSize[i] * 2.2f) : (depth == 1 ? (2.1f + pSize[i] * 1.1f) : (1.1f + pSize[i] * 0.6f));
+            float rad = (depth == 2) ? (3.2f + pSize[i] * 1.6f) : (depth == 1 ? (1.8f + pSize[i] * 0.9f) : (1.0f + pSize[i] * 0.5f));
             float sx = px[i] * w;
             float sy = py[i] * h;
             if (depth == 2) {
                 fillPaint.setShader(new RadialGradient(
                         sx, sy, rad * 1.4f,
-                        new int[]{0x9EF8FCFF, 0x48E2F0FF, 0x00E2F0FF},
+                        new int[]{0x68F8FCFF, 0x30E2F0FF, 0x00E2F0FF},
                         new float[]{0f, 0.55f, 1f},
                         Shader.TileMode.CLAMP));
                 canvas.drawCircle(sx, sy, rad * 1.4f, fillPaint);
                 fillPaint.setShader(null);
             } else {
-                fillPaint.setColor(Color.argb(depth == 1 ? 124 : 68, 238, 246, 255));
+                fillPaint.setColor(Color.argb(depth == 1 ? 86 : 46, 238, 246, 255));
                 canvas.drawCircle(sx, sy, rad, fillPaint);
             }
         }
     }
 
     private void drawWind(Canvas canvas, int w, int h) {
-        // Curved translucent wind ribbons
-        strokePaint.setStrokeWidth(1.8f);
-        for (int i = 0; i < 24; i++) {
+        // Subtle curved translucent wind ribbons
+        strokePaint.setStrokeWidth(1.4f);
+        for (int i = 0; i < 14; i++) {
             float rx = px[i] * w;
-            float ry = py[i] * h + (float) Math.sin(elapsedSec * 2.0f + pPhase[i]) * 14f;
-            float len = w * (0.10f + pSize[i] * 0.07f);
+            float ry = py[i] * h + (float) Math.sin(elapsedSec * 2.0f + pPhase[i]) * 12f;
+            float len = w * (0.09f + pSize[i] * 0.06f);
             strokePaint.setShader(new LinearGradient(
                     rx, ry, rx + len, ry,
-                    new int[]{0x00E2F2E8, 0x44E2F2E8, 0x00E2F2E8},
+                    new int[]{0x00E2F2E8, 0x26E2F2E8, 0x00E2F2E8},
                     new float[]{0f, 0.45f, 1f},
                     Shader.TileMode.CLAMP));
             windPath.reset();
             windPath.moveTo(rx, ry);
-            windPath.quadTo(rx + len * 0.5f, ry - 12f * (float) Math.sin(elapsedSec * 2.2f + i), rx + len, ry - 4f);
+            windPath.quadTo(rx + len * 0.5f, ry - 10f * (float) Math.sin(elapsedSec * 2.2f + i), rx + len, ry - 4f);
             canvas.drawPath(windPath, strokePaint);
         }
         strokePaint.setShader(null);
 
-        // Swirling wind-carried glowing forest motes
-        fillPaint.setColor(0x58D9F99D);
-        for (int j = 24; j < 52; j++) {
+        // Gentle swirling wind-carried motes
+        fillPaint.setColor(0x34D9F99D);
+        for (int j = 24; j < 40; j++) {
             float mx = px[j] * w;
             float my = py[j] * h;
             canvas.save();
             canvas.rotate((float) Math.toDegrees(Math.sin(elapsedSec * 3.0f + j)), mx, my);
-            ovalF.set(mx - (2.8f + pSize[j]), my - (1.4f + pSize[j] * 0.4f),
-                    mx + (2.8f + pSize[j]), my + (1.4f + pSize[j] * 0.4f));
+            ovalF.set(mx - (2.2f + pSize[j] * 0.8f), my - (1.1f + pSize[j] * 0.35f),
+                    mx + (2.2f + pSize[j] * 0.8f), my + (1.1f + pSize[j] * 0.35f));
             canvas.drawOval(ovalF, fillPaint);
             canvas.restore();
         }

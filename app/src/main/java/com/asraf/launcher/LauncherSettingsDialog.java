@@ -145,11 +145,6 @@ public class LauncherSettingsDialog extends Dialog {
 
         // --- Section 4: Display & Interface ---
         body.addView(buildSectionTitle("DISPLAY & INTERFACE"));
-        body.addView(buildToggleRow("3D Living Forest Backdrop", "Interactive moss-root world that reacts to weather & time of day",
-                prefs.isSylva3dEnabled(), checked -> {
-                    prefs.setSylva3dEnabled(checked);
-                    listener.onDisplayPrefsChanged();
-                }));
         body.addView(buildToggleRow("Ambient Focus Glow", "Color aura behind the focused card (off = pure OLED black)",
                 prefs.isAmbientGlowEnabled(), checked -> {
                     prefs.setAmbientGlowEnabled(checked);

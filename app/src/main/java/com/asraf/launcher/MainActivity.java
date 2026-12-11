@@ -7,13 +7,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
-import android.content.res.AssetFileDescriptor;
 import android.graphics.Color;
-import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.media.MediaPlayer;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -30,8 +27,6 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
-import android.view.Surface;
-import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -97,14 +92,6 @@ public class MainActivity extends Activity {
     private final Map<String, UtilitySpec> utilCatalog = new LinkedHashMap<>();
 
     private LauncherPrefs prefs;
-    private TextureView sylvaVideoView;
-    private SurfaceTexture sylvaSurfaceTexture;
-    private Surface sylvaSurface;
-    private MediaPlayer sylvaPlayer;
-    private View forestTintOverlay;
-    private View lightningFlashOverlay;
-    private boolean activityResumed = false;
-    private boolean screensaverOpen = false;
     private AmbientBackdropView backdrop;
     private WeatherEffectView weatherEffectView;
     private View nightDimOverlay;
@@ -294,53 +281,18 @@ public class MainActivity extends Activity {
         initCatalogs();
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF0A100C);
+        root.setBackgroundColor(0xFF06070B);
         root.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        // Layer 0: Hardware-decoded 1080p <SylvaHero /> (living-green) seamless video backdrop
-        sylvaVideoView = buildSylvaVideoView();
-        root.addView(sylvaVideoView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        // Layer 0.5: Dynamic time-of-day & weather color-grading overlay over the forest
-        forestTintOverlay = new View(this);
-        forestTintOverlay.setClickable(false);
-        forestTintOverlay.setFocusable(false);
-        forestTintOverlay.setBackgroundColor(0x00000000);
-        root.addView(forestTintOverlay, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        // Layer 0.6: Hardware-composited thunderstorm lightning flash over the forest
-        lightningFlashOverlay = new View(this);
-        lightningFlashOverlay.setClickable(false);
-        lightningFlashOverlay.setFocusable(false);
-        lightningFlashOverlay.setBackgroundColor(0xFFDCEEFF);
-        lightningFlashOverlay.setAlpha(0f);
-        root.addView(lightningFlashOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         backdrop = new AmbientBackdropView(this);
         backdrop.setGlowEnabled(prefs.isAmbientGlowEnabled());
-        backdrop.setTransparentBase(prefs.isSylva3dEnabled());
+        backdrop.setTransparentBase(false);
         root.addView(backdrop, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         weatherEffectView = new WeatherEffectView(this);
         weatherEffectView.setEffectEnabled(prefs.isShowWeather() && prefs.isWeatherEffectsEnabled());
-        weatherEffectView.setAtmosphereCallback(new WeatherEffectView.AtmosphereCallback() {
-            @Override
-            public void onLightningFlash(float alpha) {
-                if (lightningFlashOverlay != null && prefs.isSylva3dEnabled()) {
-                    lightningFlashOverlay.setAlpha(Math.max(0f, Math.min(0.65f, alpha * 0.65f)));
-                }
-            }
-
-            @Override
-            public void onBreezeSway(float nx, float ny) {
-                // Hardware video loop runs natively at 24fps without GPU sway overhead
-            }
-        });
         root.addView(weatherEffectView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -411,7 +363,7 @@ public class MainActivity extends Activity {
         utilRow.setElevation(dp(10));
         utilRow.setBackground(new RefractiveGlassDrawable(
                 dp(99), dpF(1f), dpF(1.5f),
-                0x7A0B120E, 0x7A0B120E, 0, false));
+                0x8A0B0D14, 0x8A0B0D14, 0, false));
 
         utilScroll.addView(utilRow, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -588,162 +540,9 @@ public class MainActivity extends Activity {
         return new UtilitySpec(id, new String[]{id}, id, p[2], p[3]);
     }
 
-    private TextureView buildSylvaVideoView() {
-        TextureView tv = new TextureView(this);
-        tv.setFocusable(false);
-        tv.setFocusableInTouchMode(false);
-        tv.setClickable(false);
-        tv.setOpaque(true);
-        tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
-            @Override
-            public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
-                sylvaSurfaceTexture = surface;
-                if (prefs.isSylva3dEnabled() && activityResumed && !screensaverOpen) {
-                    startSylvaVideo();
-                }
-            }
-
-            @Override
-            public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
-            }
-
-            @Override
-            public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
-                releaseSylvaVideo();
-                sylvaSurfaceTexture = null;
-                return true;
-            }
-
-            @Override
-            public void onSurfaceTextureUpdated(SurfaceTexture surface) {
-            }
-        });
-        if (!prefs.isSylva3dEnabled()) {
-            tv.setVisibility(View.GONE);
-        }
-        return tv;
-    }
-
-    private void startSylvaVideo() {
-        if (!prefs.isSylva3dEnabled() || !activityResumed || screensaverOpen
-                || sylvaSurfaceTexture == null || sylvaPlayer != null
-                || isFinishing() || isDestroyed()) {
-            return;
-        }
-        AssetFileDescriptor afd = null;
-        try {
-            sylvaSurface = new Surface(sylvaSurfaceTexture);
-            MediaPlayer mp = new MediaPlayer();
-            mp.setSurface(sylvaSurface);
-            mp.setLooping(true);
-            mp.setVolume(0f, 0f);
-            afd = getResources().openRawResourceFd(R.raw.sylva_living_green);
-            mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
-            mp.setOnPreparedListener(p -> {
-                if (p == sylvaPlayer && activityResumed && !screensaverOpen) {
-                    try {
-                        p.start();
-                    } catch (Exception ignored) {
-                    }
-                }
-            });
-            mp.setOnErrorListener((p, what, extra) -> {
-                releaseSylvaVideo();
-                return true;
-            });
-            sylvaPlayer = mp;
-            mp.prepareAsync();
-        } catch (Exception e) {
-            releaseSylvaVideo();
-        } finally {
-            if (afd != null) {
-                try {
-                    afd.close();
-                } catch (Exception ignored) {
-                }
-            }
-        }
-    }
-
-    private void releaseSylvaVideo() {
-        if (sylvaPlayer != null) {
-            MediaPlayer mp = sylvaPlayer;
-            sylvaPlayer = null;
-            try {
-                if (mp.isPlaying()) mp.stop();
-            } catch (Exception ignored) {
-            }
-            try {
-                mp.reset();
-            } catch (Exception ignored) {
-            }
-            try {
-                mp.release();
-            } catch (Exception ignored) {
-            }
-        }
-        if (sylvaSurface != null) {
-            try {
-                sylvaSurface.release();
-            } catch (Exception ignored) {
-            }
-            sylvaSurface = null;
-        }
-    }
-
-    private void syncForestAtmosphere() {
-        if (forestTintOverlay == null || !prefs.isSylva3dEnabled()) return;
-        Calendar cal = Calendar.getInstance();
-        float hour = cal.get(Calendar.HOUR_OF_DAY) + cal.get(Calendar.MINUTE) / 60f;
-        WeatherManager.Condition cond = (currentWeather != null) ? currentWeather.condition : WeatherManager.Condition.SUN;
-        boolean night = (cond == WeatherManager.Condition.CLEAR_NIGHT || hour < 6.0f || hour >= 19.5f);
-        boolean golden = !night && (hour < 8.2f || hour > 16.8f);
-
-        int tintColor;
-        if (cond == WeatherManager.Condition.STORM) {
-            tintColor = 0x78040812;
-        } else if (night) {
-            if (cond == WeatherManager.Condition.RAIN) {
-                tintColor = 0x84030B14;
-            } else if (cond == WeatherManager.Condition.SNOW) {
-                tintColor = 0x580B1828;
-            } else {
-                tintColor = 0x72040A16;
-            }
-        } else if (cond == WeatherManager.Condition.RAIN) {
-            tintColor = 0x4608141A;
-        } else if (cond == WeatherManager.Condition.SNOW) {
-            tintColor = 0x30CBE6FA;
-        } else if (cond == WeatherManager.Condition.CLOUDY) {
-            tintColor = 0x340C1418;
-        } else if (golden) {
-            tintColor = 0x2AD97706;
-        } else {
-            tintColor = 0x00000000;
-        }
-        forestTintOverlay.setBackgroundColor(tintColor);
-    }
-
     private void applyDisplayPrefs() {
-        boolean use3d = prefs.isSylva3dEnabled();
         backdrop.setGlowEnabled(prefs.isAmbientGlowEnabled());
-        backdrop.setTransparentBase(use3d);
-        if (sylvaVideoView != null) {
-            sylvaVideoView.setVisibility(use3d ? View.VISIBLE : View.GONE);
-        }
-        if (forestTintOverlay != null) {
-            forestTintOverlay.setVisibility(use3d ? View.VISIBLE : View.GONE);
-        }
-        if (lightningFlashOverlay != null) {
-            lightningFlashOverlay.setVisibility(use3d ? View.VISIBLE : View.GONE);
-            if (!use3d) lightningFlashOverlay.setAlpha(0f);
-        }
-        if (use3d) {
-            startSylvaVideo();
-            syncForestAtmosphere();
-        } else {
-            releaseSylvaVideo();
-        }
+        backdrop.setTransparentBase(false);
         vpnPill.setVisibility(prefs.isShowVpnPill() ? View.VISIBLE : View.GONE);
         updateClock();
         updateNightDim();
@@ -790,14 +589,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        activityResumed = true;
         updateClock();
         scheduleNextClockTick();
         weatherEffectView.setActive(true);
-        if (prefs.isSylva3dEnabled() && !screensaverOpen) {
-            startSylvaVideo();
-            syncForestAtmosphere();
-        }
         handler.removeCallbacks(weatherTicker);
         if (!WeatherManager.isCacheFresh(prefs)) {
             refreshWeatherAsync(false);
@@ -812,12 +606,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        activityResumed = false;
         handler.removeCallbacks(clockTicker);
         handler.removeCallbacks(weatherTicker);
         handler.removeCallbacks(idleAmbientRunnable);
         weatherEffectView.setActive(false);
-        releaseSylvaVideo();
     }
 
     @Override
@@ -841,7 +633,6 @@ public class MainActivity extends Activity {
         if (activeScreensaver != null && activeScreensaver.isShowing()) {
             activeScreensaver.dismiss();
         }
-        releaseSylvaVideo();
         unregisterPackageReceiver();
         ioExecutor.shutdownNow();
         super.onDestroy();
@@ -869,16 +660,10 @@ public class MainActivity extends Activity {
 
     private void launchVideoScreensaver(int rawResId, boolean enableAudio) {
         if (activeScreensaver != null && activeScreensaver.isShowing()) return;
-        screensaverOpen = true;
-        releaseSylvaVideo();
         activeScreensaver = new VideoScreensaverDialog(this, prefs, currentWeather,
                 rawResId, enableAudio);
         activeScreensaver.setOnDismissListener(d -> {
-            screensaverOpen = false;
             activeScreensaver = null;
-            if (activityResumed && prefs.isSylva3dEnabled()) {
-                startSylvaVideo();
-            }
             resetIdleTimer();
         });
         activeScreensaver.show();
@@ -1366,10 +1151,10 @@ public class MainActivity extends Activity {
         card.addView(footerRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Refractive Living-Green GlassDrawable (1-1 with SylvaHero mockup)
+        // Refractive Cinema GlassDrawable
         RefractiveGlassDrawable cardBg = new RefractiveGlassDrawable(
                 dp(20), dpF(1f), dpF(1.75f),
-                0x860B120E, 0xC20E1812,
+                0x9E0D0F16, 0xD4141824,
                 spec.accent, true);
         card.setBackground(cardBg);
 
@@ -1771,20 +1556,19 @@ public class MainActivity extends Activity {
         if (effects) {
             weatherEffectView.setWeather(currentWeather.condition, currentWeather.windy);
         }
-        syncForestAtmosphere();
     }
 
     private RefractiveGlassDrawable createGlassCapsule(int toneColor) {
         return new RefractiveGlassDrawable(
                 dp(99), dpF(1f), dpF(1.5f),
-                0x7C0B120E, 0xBD121E17,
+                0x9E0D0F16, 0xD4181D2B,
                 toneColor, false);
     }
 
     private RefractiveGlassDrawable createDockItemDrawable(int toneColor) {
         return new RefractiveGlassDrawable(
                 dp(99), dpF(1f), dpF(1.75f),
-                0x00000000, 0xC20E1812,
+                0x00000000, 0xD4141824,
                 toneColor, true);
     }
 
@@ -1818,7 +1602,6 @@ public class MainActivity extends Activity {
         clockView.setText(timeFmt.format(now));
         dateView.setText(dateFmt.format(now).toUpperCase(locale));
         updateNightDim();
-        syncForestAtmosphere();
     }
 
     private void scheduleNextClockTick() {
