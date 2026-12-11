@@ -139,6 +139,17 @@ public class VideoScreensaverDialog extends Dialog implements TextureView.Surfac
         updateClockText();
         handler.postDelayed(tickRunnable, 60000L - (System.currentTimeMillis() % 60000L) + 50L);
         handler.postDelayed(driftRunnable, DRIFT_INTERVAL_MS);
+
+        int durationMins = prefs.getScreensaverDurationMinutes();
+        if (durationMins > 0) {
+            handler.postDelayed(() -> {
+                if (!isShowing()) return;
+                Window w = getWindow();
+                if (w != null) w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                dismiss();
+                HomeButtonService.triggerSleep();
+            }, durationMins * 60_000L);
+        }
     }
 
     @Override

@@ -36,6 +36,9 @@ public class LauncherPrefs {
     private static final String KEY_LAST_UPDATE_CHECK = "last_update_check";
     private static final String KEY_HOLD_HOME_MODE = "hold_home_mode"; // 0=Android Settings, 1=Launcher Settings, 2=Off
     private static final String KEY_NIGHT_DIM = "night_dim";
+    private static final String KEY_SYLVA_3D = "sylva_3d_backdrop";
+    private static final String KEY_IDLE_SCREENSAVER_MINS = "idle_screensaver_mins"; // default 5, 0=off
+    private static final String KEY_SCREENSAVER_DURATION_MINS = "screensaver_duration_mins"; // default 60, 0=always on
 
     public static final int HOLD_HOME_ANDROID_SETTINGS = 0;
     public static final int HOLD_HOME_LAUNCHER_SETTINGS = 1;
@@ -326,6 +329,30 @@ public class LauncherPrefs {
 
     public void setNightDimEnabled(boolean value) {
         prefs.edit().putBoolean(KEY_NIGHT_DIM, value).apply();
+    }
+
+    public boolean isSylva3dEnabled() {
+        return prefs.getBoolean(KEY_SYLVA_3D, true);
+    }
+
+    public void setSylva3dEnabled(boolean value) {
+        prefs.edit().putBoolean(KEY_SYLVA_3D, value).apply();
+    }
+
+    public int getIdleScreensaverMinutes() {
+        return prefs.getInt(KEY_IDLE_SCREENSAVER_MINS, 5);
+    }
+
+    public void setIdleScreensaverMinutes(int minutes) {
+        prefs.edit().putInt(KEY_IDLE_SCREENSAVER_MINS, minutes).apply();
+    }
+
+    public int getScreensaverDurationMinutes() {
+        return prefs.getInt(KEY_SCREENSAVER_DURATION_MINS, 60);
+    }
+
+    public void setScreensaverDurationMinutes(int minutes) {
+        prefs.edit().putInt(KEY_SCREENSAVER_DURATION_MINS, minutes).apply();
     }
 
     public void resetDefaults() {

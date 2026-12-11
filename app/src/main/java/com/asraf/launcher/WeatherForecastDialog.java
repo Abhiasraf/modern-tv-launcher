@@ -83,7 +83,8 @@ public class WeatherForecastDialog extends Dialog {
         meta.addView(cityTv);
 
         TextView condTv = new TextView(getContext());
-        condTv.setText(data.getLabel() + "  ·  Wind " + data.formatWind(useFahrenheit));
+        String moonName = WeatherManager.getMoonPhaseName(WeatherManager.getMoonPhase());
+        condTv.setText(data.getLabel() + "  ·  Wind " + data.formatWind(useFahrenheit) + "  ·  Moon: " + moonName);
         condTv.setTextColor(0x99CBD5E1);
         condTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         condTv.setTypeface(TF_REGULAR);

@@ -145,6 +145,11 @@ public class LauncherSettingsDialog extends Dialog {
 
         // --- Section 4: Display & Interface ---
         body.addView(buildSectionTitle("DISPLAY & INTERFACE"));
+        body.addView(buildToggleRow("3D Living Forest Backdrop", "Interactive moss-root world that reacts to weather & time of day",
+                prefs.isSylva3dEnabled(), checked -> {
+                    prefs.setSylva3dEnabled(checked);
+                    listener.onDisplayPrefsChanged();
+                }));
         body.addView(buildToggleRow("Ambient Focus Glow", "Color aura behind the focused card (off = pure OLED black)",
                 prefs.isAmbientGlowEnabled(), checked -> {
                     prefs.setAmbientGlowEnabled(checked);
@@ -179,7 +184,23 @@ public class LauncherSettingsDialog extends Dialog {
                     valueView.setText(holdHomeLabel(next));
                 }));
 
-        // --- Section 5: Updates ---
+        // --- Section 5: Screensaver & Sleep ---
+        body.addView(buildSectionTitle("SCREENSAVER & SLEEP"));
+        body.addView(buildChoiceRow("Auto-Start Ambient After", "Start Ambient screensaver after inactivity on Home",
+                idleMinutesLabel(prefs.getIdleScreensaverMinutes()), valueView -> {
+                    int next = nextIdleMinutes(prefs.getIdleScreensaverMinutes());
+                    prefs.setIdleScreensaverMinutes(next);
+                    valueView.setText(idleMinutesLabel(next));
+                    listener.onDisplayPrefsChanged();
+                }));
+        body.addView(buildChoiceRow("Screensaver Play Duration", "How long screensaver stays on before TV sleeps",
+                durationMinutesLabel(prefs.getScreensaverDurationMinutes()), valueView -> {
+                    int next = nextDurationMinutes(prefs.getScreensaverDurationMinutes());
+                    prefs.setScreensaverDurationMinutes(next);
+                    valueView.setText(durationMinutesLabel(next));
+                }));
+
+        // --- Section 6: Updates ---
         body.addView(buildSectionTitle("UPDATES"));
         body.addView(buildToggleRow("Auto-Check for Updates", "Periodically check GitHub Releases for new launcher versions",
                 prefs.isAutoUpdateEnabled(), checked -> prefs.setAutoUpdateEnabled(checked)));
@@ -762,6 +783,33 @@ public class LauncherSettingsDialog extends Dialog {
             case LauncherPrefs.HOLD_HOME_OFF: return "Off";
             default: return "Android Settings";
         }
+    }
+
+    private static int nextIdleMinutes(int cur) {
+        if (cur == 5) return 10;
+        if (cur == 10) return 15;
+        if (cur == 15) return 0;
+        return 5;
+    }
+
+    private static String idleMinutesLabel(int mins) {
+        return mins <= 0 ? "Off" : (mins + " min");
+    }
+
+    private static int nextDurationMinutes(int cur) {
+        if (cur == 15) return 30;
+        if (cur == 30) return 60;
+        if (cur == 60) return 120;
+        if (cur == 120) return 240;
+        if (cur == 240) return 0;
+        return 15;
+    }
+
+    private static String durationMinutesLabel(int mins) {
+        if (mins <= 0) return "Always On";
+        if (mins < 60) return mins + " min";
+        int hrs = mins / 60;
+        return hrs == 1 ? "1 hour" : (hrs + " hours");
     }
 
     private int dp(int value) {

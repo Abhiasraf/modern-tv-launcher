@@ -3,63 +3,92 @@ package com.asraf.launcher;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Matrix;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.RadialGradient;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.os.SystemClock;
 import android.view.View;
 
+import java.util.Calendar;
 import java.util.Random;
 
 /**
- * Tasteful OLED weather ambiance (rain, dual-depth snow, layered clouds, sunbeams + dust motes,
- * wind ribbons, and twinkling night stars with occasional shooting star).
- * ~30fps throttled, zero per-frame allocations, automatically pauses when hidden.
+ * 1-1 living sky & weather engine matching the SylvaHero TV Launcher mockup:
+ * - Time-of-day Sun Arc (sunrise left -> midday overhead -> golden sunset right) with feathered volumetric god-rays
+ * - Astronomically accurate Lunar Phase Moon (waxing/waning crescent, quarter, gibbous, full) along nighttime arc
+ * - 64 shiny twinkling stars with 4-point diamond sparkle glints + periodic shooting star
+ * - Prominent sculpted multi-lobe drifting clouds (day & night lighting)
+ * - Thunderstorm with driving rain + forked glowing lightning bolts + 3D forest flash callback
+ * - 3-depth parallax snowfall + subtle icy horizon frost mist
+ * - Curved translucent wind ribbons + swirling forest motes + 3D forest breeze callback
  */
 public class WeatherEffectView extends View {
 
-    private static final int PARTICLE_COUNT = 56;
-    private static final int WIND_COUNT = 20;
-    private static final int CLOUD_COUNT = 6;
+    public interface AtmosphereCallback {
+        void onLightningFlash(float alpha);
+        void onBreezeSway(float nx, float ny);
+    }
+
+    private static final int PARTICLE_COUNT = 72;
+    private static final int CLOUD_COUNT = 5;
     private static final long FRAME_DELAY_MS = 33L; // ~30 fps
+
+    private static final float[] RAY_OFFSETS = new float[]{-0.42f, -0.22f, -0.04f, 0.15f, 0.34f};
+    private static final float[] RAY_SPREADS = new float[]{0.090f, 0.075f, 0.115f, 0.080f, 0.095f};
+    private static final float[] RAY_ALPHAS = new float[]{0.12f, 0.10f, 0.16f, 0.10f, 0.12f};
+
+    // Multi-lobe cloud definitions: {dx, dy, radiusScale}
+    private static final float[][][] CLOUD_LOBES = new float[][][]{
+            {{0f, 0f, 1.00f}, {-0.70f, 0.18f, 0.68f}, {0.72f, 0.14f, 0.75f}, {-1.25f, 0.28f, 0.48f}, {1.28f, 0.26f, 0.52f}},
+            {{0f, 0f, 1.05f}, {-0.82f, 0.16f, 0.78f}, {0.80f, 0.20f, 0.72f}, {-1.45f, 0.30f, 0.50f}, {1.42f, 0.28f, 0.55f}},
+            {{0f, 0f, 0.95f}, {-0.68f, 0.18f, 0.70f}, {0.68f, 0.18f, 0.66f}, {1.22f, 0.28f, 0.48f}},
+            {{0f, 0f, 0.90f}, {-0.65f, 0.15f, 0.65f}, {0.68f, 0.16f, 0.62f}},
+            {{0f, 0f, 0.96f}, {-0.72f, 0.14f, 0.68f}, {0.70f, 0.16f, 0.68f}}
+    };
 
     private final float[] px = new float[PARTICLE_COUNT];
     private final float[] py = new float[PARTICLE_COUNT];
     private final float[] pSpeed = new float[PARTICLE_COUNT];
     private final float[] pSize = new float[PARTICLE_COUNT];
     private final float[] pPhase = new float[PARTICLE_COUNT];
-    private final int[] pAlpha = new int[PARTICLE_COUNT];
 
-    private final float[] wx = new float[WIND_COUNT];
-    private final float[] wy = new float[WIND_COUNT];
-    private final float[] wLen = new float[WIND_COUNT];
-    private final float[] wSpeed = new float[WIND_COUNT];
-    private final int[] wAlpha = new int[WIND_COUNT];
-
-    private final float[] cx = new float[CLOUD_COUNT];
-    private final float[] cy = new float[CLOUD_COUNT];
-    private final float[] cRadius = new float[CLOUD_COUNT];
-    private final float[] cSpeed = new float[CLOUD_COUNT];
+    private final float[] cx = new float[]{0.08f, 0.44f, 0.78f, 0.24f, 0.66f};
+    private final float[] cy = new float[]{0.12f, 0.09f, 0.16f, 0.23f, 0.25f};
+    private final float[] cScale = new float[]{1.15f, 1.35f, 1.05f, 0.92f, 1.00f};
+    private final float[] cSpeed = new float[]{0.0055f, 0.0040f, 0.0068f, 0.0085f, 0.0074f};
 
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint sunPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint cloudPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Matrix shaderMatrix = new Matrix();
-
-    private RadialGradient sunGradient;
-    private RadialGradient cloudGradient;
-    private int cachedW = -1;
-    private int cachedH = -1;
+    private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+    private final Paint rayPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+    private final Paint boltPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path wedgePath = new Path();
+    private final Path windPath = new Path();
+    private final Path moonPath = new Path();
+    private final Path boltPath = new Path();
+    private final RectF ovalF = new RectF();
+    private final Random random = new Random(42L);
 
     private WeatherManager.Condition condition = null;
     private boolean windy = false;
     private boolean effectEnabled = true;
     private boolean active = false;
-    private boolean initialized = false;
     private long lastFrameMs = 0L;
     private float elapsedSec = 0f;
+    private float lastBreezeSec = 0f;
+
+    // Storm lightning state
+    private float lightningAlpha = 0f;
+    private float nextLightningAt = 3.2f;
+    private final float[] boltX = new float[9];
+    private final float[] boltY = new float[9];
+    private boolean hasBolt = false;
+
+    private AtmosphereCallback callback;
 
     private final Runnable frameRunnable = new Runnable() {
         @Override
@@ -80,33 +109,28 @@ public class WeatherEffectView extends View {
         strokePaint.setStyle(Paint.Style.STROKE);
         strokePaint.setStrokeCap(Paint.Cap.ROUND);
         fillPaint.setStyle(Paint.Style.FILL);
-        initRandomState();
+        rayPaint.setStyle(Paint.Style.FILL);
+        rayPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SCREEN));
+
+        boltPaint.setStyle(Paint.Style.STROKE);
+        boltPaint.setStrokeCap(Paint.Cap.ROUND);
+        boltPaint.setStrokeJoin(Paint.Join.ROUND);
+
+        initParticles();
     }
 
-    private void initRandomState() {
-        Random rnd = new Random(42L);
+    public void setAtmosphereCallback(AtmosphereCallback cb) {
+        this.callback = cb;
+    }
+
+    private void initParticles() {
         for (int i = 0; i < PARTICLE_COUNT; i++) {
-            px[i] = rnd.nextFloat();
-            py[i] = rnd.nextFloat();
-            pSpeed[i] = 0.55f + rnd.nextFloat() * 0.95f;
-            pSize[i] = 0.6f + rnd.nextFloat() * 1.25f;
-            pPhase[i] = rnd.nextFloat() * 6.283f;
-            pAlpha[i] = 32 + rnd.nextInt(44);
+            px[i] = random.nextFloat();
+            py[i] = random.nextFloat();
+            pSpeed[i] = 0.45f + random.nextFloat() * 0.90f;
+            pSize[i] = 0.6f + random.nextFloat() * 1.4f;
+            pPhase[i] = random.nextFloat() * 6.283f;
         }
-        for (int i = 0; i < WIND_COUNT; i++) {
-            wx[i] = rnd.nextFloat();
-            wy[i] = 0.06f + rnd.nextFloat() * 0.84f;
-            wLen[i] = 0.09f + rnd.nextFloat() * 0.16f;
-            wSpeed[i] = 0.18f + rnd.nextFloat() * 0.20f;
-            wAlpha[i] = 22 + rnd.nextInt(28);
-        }
-        for (int i = 0; i < CLOUD_COUNT; i++) {
-            cx[i] = i * 0.22f;
-            cy[i] = 0.06f + (i % 3) * 0.09f;
-            cRadius[i] = 0.28f + (i % 3) * 0.08f;
-            cSpeed[i] = 0.010f + (i % 3) * 0.004f;
-        }
-        initialized = true;
     }
 
     public void setWeather(WeatherManager.Condition condition, boolean windy) {
@@ -142,210 +166,455 @@ public class WeatherEffectView extends View {
         super.onDetachedFromWindow();
     }
 
+    private static float getCurrentHourFloat() {
+        Calendar cal = Calendar.getInstance();
+        return cal.get(Calendar.HOUR_OF_DAY) + cal.get(Calendar.MINUTE) / 60f;
+    }
+
+    private boolean isNight(float hour) {
+        return condition == WeatherManager.Condition.CLEAR_NIGHT || hour < 6.0f || hour >= 19.5f;
+    }
+
     private void stepAnimation() {
         long now = SystemClock.uptimeMillis();
         float dt = Math.min(0.08f, (now - lastFrameMs) / 1000f);
         lastFrameMs = now;
         elapsedSec += dt;
 
-        if (condition == WeatherManager.Condition.RAIN) {
-            float drift = windy ? 0.19f : 0.075f;
+        // Autonomous 3D forest breeze sway during Wind / Storm / Rain / Snow
+        if (callback != null && (condition == WeatherManager.Condition.WIND
+                || condition == WeatherManager.Condition.STORM
+                || condition == WeatherManager.Condition.RAIN
+                || condition == WeatherManager.Condition.SNOW
+                || windy) && (elapsedSec - lastBreezeSec) > 0.12f) {
+            lastBreezeSec = elapsedSec;
+            boolean strong = (condition == WeatherManager.Condition.WIND || condition == WeatherManager.Condition.STORM);
+            float gust = strong ? 0.34f : 0.12f;
+            float freq = (condition == WeatherManager.Condition.WIND) ? 1.7f : (condition == WeatherManager.Condition.STORM ? 2.1f : 0.75f);
+            float swayX = 0.50f + (float) Math.sin(elapsedSec * freq) * gust
+                    + (float) Math.sin(elapsedSec * freq * 2.3f) * (gust * 0.28f);
+            float swayY = 0.45f + (float) Math.cos(elapsedSec * 0.8f) * 0.07f;
+            callback.onBreezeSway(swayX, swayY);
+        }
+
+        // Advance clouds
+        float cloudMul = (condition == WeatherManager.Condition.WIND || condition == WeatherManager.Condition.STORM) ? 2.4f : 1.0f;
+        for (int i = 0; i < CLOUD_COUNT; i++) {
+            cx[i] += cSpeed[i] * dt * cloudMul;
+            if (cx[i] > 1.32f) cx[i] = -0.32f;
+        }
+
+        if (condition == WeatherManager.Condition.STORM) {
             for (int i = 0; i < PARTICLE_COUNT; i++) {
-                py[i] += pSpeed[i] * 0.58f * dt;
-                px[i] += drift * pSpeed[i] * dt;
-                if (py[i] > 1.05f) {
-                    py[i] = -0.05f;
-                    px[i] = (px[i] + 0.37f) % 1.0f;
-                }
-                if (px[i] > 1.05f) px[i] -= 1.05f;
+                py[i] += pSpeed[i] * 0.84f * dt;
+                px[i] += pSpeed[i] * 0.19f * dt;
+                if (py[i] > 1.06f) { py[i] = -0.06f; px[i] = random.nextFloat(); }
+                if (px[i] > 1.06f) px[i] -= 1.06f;
+            }
+            if (elapsedSec >= nextLightningAt && getWidth() > 0 && getHeight() > 0) {
+                triggerLightning(getWidth(), getHeight());
+            }
+            if (lightningAlpha > 0.01f) {
+                lightningAlpha *= 0.80f;
+                if (callback != null) callback.onLightningFlash(lightningAlpha > 0.02f ? lightningAlpha : 0f);
+                if (lightningAlpha <= 0.01f) lightningAlpha = 0f;
+            }
+        } else if (condition == WeatherManager.Condition.RAIN) {
+            float drift = windy ? 0.16f : 0.08f;
+            for (int i = 0; i < PARTICLE_COUNT; i++) {
+                py[i] += pSpeed[i] * 0.62f * dt;
+                px[i] += pSpeed[i] * drift * dt;
+                if (py[i] > 1.06f) { py[i] = -0.06f; px[i] = random.nextFloat(); }
+                if (px[i] > 1.06f) px[i] -= 1.06f;
             }
         } else if (condition == WeatherManager.Condition.SNOW) {
-            float windPush = windy ? 0.085f : 0.018f;
             for (int i = 0; i < PARTICLE_COUNT; i++) {
-                py[i] += pSpeed[i] * 0.062f * dt;
-                px[i] += (windPush + (float) Math.sin(elapsedSec * 1.2f + pPhase[i]) * 0.018f) * dt;
-                if (py[i] > 1.04f) py[i] = -0.04f;
+                int depth = (i % 6 == 0) ? 2 : (i % 3 == 0 ? 1 : 0);
+                float vy = (depth == 2) ? 0.125f : (depth == 1 ? 0.078f : 0.042f);
+                py[i] += pSpeed[i] * vy * dt;
+                px[i] += ((float) Math.sin(elapsedSec * (0.9f + depth * 0.3f) + pPhase[i]) * (0.015f + depth * 0.012f) + 0.012f) * dt;
+                if (py[i] > 1.04f) { py[i] = -0.04f; px[i] = random.nextFloat(); }
                 if (px[i] > 1.04f) px[i] -= 1.04f;
                 if (px[i] < -0.04f) px[i] += 1.04f;
             }
-        } else if (condition == WeatherManager.Condition.CLOUDY) {
-            for (int i = 0; i < CLOUD_COUNT; i++) {
-                cx[i] += cSpeed[i] * dt;
-                if (cx[i] > 1.38f) cx[i] = -0.38f;
+        } else if (condition == WeatherManager.Condition.WIND) {
+            for (int i = 0; i < 52; i++) {
+                px[i] += pSpeed[i] * (i < 24 ? 0.44f : 0.34f) * dt;
+                if (i >= 24) {
+                    py[i] += (float) Math.sin(elapsedSec * 2.8f + pPhase[i]) * 0.085f * dt;
+                }
+                if (px[i] > 1.24f) {
+                    px[i] = -0.24f;
+                    py[i] = 0.08f + random.nextFloat() * 0.80f;
+                }
             }
         } else if (condition == WeatherManager.Condition.SUN) {
-            // Gentle floating sunlit dust motes
-            for (int i = 0; i < 24; i++) {
+            for (int i = 0; i < 30; i++) {
                 py[i] -= pSpeed[i] * 0.014f * dt;
-                px[i] += (float) Math.sin(elapsedSec * 0.8f + pPhase[i]) * 0.008f * dt;
-                if (py[i] < -0.04f) py[i] = 0.72f;
-            }
-        }
-
-        if (condition == WeatherManager.Condition.WIND || windy) {
-            float speedMul = (condition == WeatherManager.Condition.WIND) ? 1.30f : 0.90f;
-            for (int i = 0; i < WIND_COUNT; i++) {
-                wx[i] += wSpeed[i] * speedMul * dt;
-                if (wx[i] > 1.28f) wx[i] = -0.28f;
+                px[i] += (float) Math.sin(elapsedSec * 0.7f + pPhase[i]) * 0.006f * dt;
+                if (py[i] < -0.04f) py[i] = 0.78f;
             }
         }
     }
 
-    private void ensureShaders(int w, int h) {
-        if (w == cachedW && h == cachedH && sunGradient != null && cloudGradient != null) {
-            return;
+    private void triggerLightning(int w, int h) {
+        lightningAlpha = 1.0f;
+        nextLightningAt = elapsedSec + 4.8f + random.nextFloat() * 4.8f;
+        float bx = w * (0.20f + random.nextFloat() * 0.60f);
+        float by = 0f;
+        boltX[0] = bx;
+        boltY[0] = by;
+        for (int s = 1; s < boltX.length; s++) {
+            bx += (random.nextFloat() * 2f - 1f) * w * 0.042f;
+            by += h * (0.045f + random.nextFloat() * 0.045f);
+            boltX[s] = bx;
+            boltY[s] = by;
         }
-        cachedW = w;
-        cachedH = h;
-        float maxDim = Math.max(w, h);
-        sunGradient = new RadialGradient(
-                0f, 0f, maxDim * 0.48f,
-                new int[]{0x3EFDE68A, 0x1CF59E0B, 0x00F59E0B},
-                new float[]{0f, 0.46f, 1f},
-                Shader.TileMode.CLAMP);
-        sunPaint.setShader(sunGradient);
-
-        cloudGradient = new RadialGradient(
-                0f, 0f, maxDim * 0.34f,
-                new int[]{0x28CBD5E1, 0x1294A3B8, 0x0094A3B8},
-                new float[]{0f, 0.55f, 1f},
-                Shader.TileMode.CLAMP);
-        cloudPaint.setShader(cloudGradient);
+        hasBolt = true;
+        if (callback != null) callback.onLightningFlash(lightningAlpha);
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
-        if (!effectEnabled || condition == null || !initialized) return;
+        if (!effectEnabled || condition == null) return;
         int w = getWidth();
         int h = getHeight();
         if (w <= 0 || h <= 0) return;
 
-        ensureShaders(w, h);
+        float hour = getCurrentHourFloat();
+        boolean night = isNight(hour);
 
-        switch (condition) {
-            case RAIN:
-                drawRain(canvas, w, h);
-                break;
-            case SNOW:
-                drawSnow(canvas, w, h);
-                break;
-            case CLOUDY:
-                drawClouds(canvas, w, h);
-                break;
-            case SUN:
-                drawSun(canvas, w, h);
-                break;
-            case CLEAR_NIGHT:
-                drawStars(canvas, w, h);
-                break;
-            case WIND:
-                drawWind(canvas, w, h, 1.0f);
-                return;
+        if (night) {
+            drawNightSky(canvas, w, h, hour,
+                    condition != WeatherManager.Condition.RAIN
+                            && condition != WeatherManager.Condition.STORM
+                            && condition != WeatherManager.Condition.SNOW);
+        } else if (condition == WeatherManager.Condition.SUN || condition == WeatherManager.Condition.WIND) {
+            drawDynamicSun(canvas, w, h, hour);
         }
 
-        if (windy) {
-            drawWind(canvas, w, h, 0.72f);
+        if (condition == WeatherManager.Condition.CLOUDY) {
+            drawProminentClouds(canvas, w, h, night, 1.0f);
+        } else if (condition == WeatherManager.Condition.STORM) {
+            drawProminentClouds(canvas, w, h, true, 1.15f);
+            drawRainLines(canvas, w, h, 14f, 28f, 16f, true);
+            drawLightning(canvas, w, h);
+        } else if (condition == WeatherManager.Condition.RAIN) {
+            drawProminentClouds(canvas, w, h, night, 0.85f);
+            drawRainLines(canvas, w, h, windy ? 11f : 7f, 24f, 14f, false);
+        } else if (condition == WeatherManager.Condition.SNOW) {
+            drawProminentClouds(canvas, w, h, night, 0.72f);
+            drawSnow(canvas, w, h);
+        } else if (condition == WeatherManager.Condition.WIND) {
+            drawProminentClouds(canvas, w, h, night, 0.55f);
+            drawWind(canvas, w, h);
         }
     }
 
-    private void drawRain(Canvas canvas, int w, int h) {
-        float dx = (windy ? 12f : 5.5f);
+    private void drawDynamicSun(Canvas canvas, int w, int h, float hour) {
+        float dayT = Math.max(0f, Math.min(1f, (hour - 6.0f) / 13.5f));
+        float sunX = w * (0.08f + dayT * 0.84f);
+        float arc = (float) Math.sin(dayT * Math.PI);
+        float sunY = h * (0.24f - arc * 0.28f);
+        float maxD = Math.max(w, h);
+        float pulse = 1.0f + 0.04f * (float) Math.sin(elapsedSec * 0.65f);
+
+        float goldenFactor = Math.max(0f, 1f - arc * 1.45f);
+        int rC = 254;
+        int gC = Math.round(244 - goldenFactor * 52);
+        int bC = Math.round(206 - goldenFactor * 96);
+
+        // 1. Warm atmospheric sun bloom
+        fillPaint.setShader(new RadialGradient(
+                sunX, sunY, maxD * 0.54f * pulse,
+                new int[]{
+                        Color.argb(86, rC, gC, bC),
+                        Color.argb(40, rC, Math.round(gC * 0.92f), Math.round(bC * 0.72f)),
+                        Color.argb(10, 245, 158, 11),
+                        0x00F59E0B
+                },
+                new float[]{0f, 0.28f, 0.65f, 1f},
+                Shader.TileMode.CLAMP));
+        canvas.drawRect(0, 0, w, h, fillPaint);
+        fillPaint.setShader(null);
+
+        // 2. Feathered conical crepuscular god-rays aimed downward toward center forest
+        float baseAngle = (float) Math.atan2(h * 0.78f - sunY, w * 0.50f - sunX);
+        for (int s = 0; s < RAY_OFFSETS.length; s++) {
+            float sway = (float) Math.sin(elapsedSec * 0.32f + s * 1.3f) * 0.020f;
+            float breathe = 0.78f + 0.22f * (float) Math.sin(elapsedSec * 0.52f + s * 1.7f);
+            float a = baseAngle + RAY_OFFSETS[s] + sway;
+            float len = maxD * (0.82f + (s % 2) * 0.12f);
+            float gx = sunX + (float) Math.cos(a) * len;
+            float gy = sunY + (float) Math.sin(a) * len;
+
+            for (int k = 0; k < 3; k++) {
+                float sp = RAY_SPREADS[s] * (1.0f - k * 0.28f);
+                float al = RAY_ALPHAS[s] * breathe * (k == 0 ? 0.32f : (k == 1 ? 0.42f : 0.48f));
+                int a0 = Math.min(255, Math.round(al * 255f));
+                int a1 = Math.min(255, Math.round(al * 0.46f * 255f));
+                rayPaint.setShader(new LinearGradient(
+                        sunX, sunY, gx, gy,
+                        new int[]{
+                                Color.argb(a0, rC, gC, bC),
+                                Color.argb(a1, rC, Math.round(gC * 0.94f), Math.round(bC * 0.78f)),
+                                0x00FDE047
+                        },
+                        new float[]{0f, 0.48f, 1f},
+                        Shader.TileMode.CLAMP));
+
+                wedgePath.reset();
+                wedgePath.moveTo(sunX, sunY);
+                wedgePath.lineTo(sunX + (float) Math.cos(a - sp) * len, sunY + (float) Math.sin(a - sp) * len);
+                wedgePath.lineTo(sunX + (float) Math.cos(a + sp) * len, sunY + (float) Math.sin(a + sp) * len);
+                wedgePath.close();
+                canvas.drawPath(wedgePath, rayPaint);
+            }
+        }
+        rayPaint.setShader(null);
+
+        // 3. Sunlit floating golden dust motes
+        for (int i = 0; i < 30; i++) {
+            float tw = 0.45f + 0.55f * (float) Math.sin(elapsedSec * 1.1f + pPhase[i]);
+            fillPaint.setColor(Color.argb(Math.round(62 * tw), rC, gC, bC));
+            canvas.drawCircle(px[i] * w, py[i] * h, 1.2f + pSize[i] * 1.1f, fillPaint);
+        }
+    }
+
+    private void drawNightSky(Canvas canvas, int w, int h, float hour, boolean showMoon) {
+        // 1. 64 shiny twinkling stars with 4-point diamond glints on brightest stars
+        for (int i = 0; i < 64; i++) {
+            float sx = px[i] * w;
+            float sy = py[i] * h * 0.54f;
+            float rawSin = 0.5f + 0.5f * (float) Math.sin(elapsedSec * (1.2f + (i % 4) * 0.45f) + pPhase[i]);
+            float tw = 0.35f + 0.65f * (float) Math.pow(rawSin, 1.6);
+            boolean bright = (i < 12);
+            float r = bright ? (1.8f + pSize[i] * 1.0f) : (0.9f + pSize[i] * 0.75f);
+            int alpha = Math.min(255, Math.round((bright ? (0.38f + 0.58f * tw) : (0.18f + 0.46f * tw)) * 255f));
+            fillPaint.setColor((i % 5 == 0)
+                    ? Color.argb(alpha, 219, 234, 254)
+                    : Color.argb(alpha, 255, 252, 240));
+            canvas.drawCircle(sx, sy, r, fillPaint);
+
+            if (bright && tw > 0.55f) {
+                float fl = r * (3.4f + tw * 2.6f);
+                strokePaint.setStrokeWidth(1.0f);
+                strokePaint.setColor(Color.argb(Math.round(alpha * 0.62f), 244, 248, 255));
+                canvas.drawLine(sx - fl, sy, sx + fl, sy, strokePaint);
+                canvas.drawLine(sx, sy - fl, sx, sy + fl, strokePaint);
+            }
+        }
+
+        // 2. Periodic shooting star
+        float cyc = elapsedSec % 8.5f;
+        if (cyc < 0.75f) {
+            float u = cyc / 0.75f;
+            float sx2 = w * 0.76f - u * w * 0.28f;
+            float sy2 = h * 0.06f + u * h * 0.15f;
+            float fade = (float) Math.sin(u * Math.PI);
+            strokePaint.setStrokeWidth(2.2f);
+            strokePaint.setShader(new LinearGradient(
+                    sx2, sy2, sx2 + w * 0.075f, sy2 - h * 0.042f,
+                    Color.argb(Math.round(218 * fade), 255, 255, 255),
+                    0x00BAE6FD,
+                    Shader.TileMode.CLAMP));
+            canvas.drawLine(sx2, sy2, sx2 + w * 0.075f, sy2 - h * 0.042f, strokePaint);
+            strokePaint.setShader(null);
+        }
+
+        if (!showMoon) return;
+
+        // 3. Real Astronomical Lunar Phase Moon moving across nighttime arc
+        float nightH = (hour >= 19.5f) ? (hour - 19.5f) : (hour + 4.5f);
+        float nightT = Math.max(0f, Math.min(1f, nightH / 10.5f));
+        float mx = w * (0.14f + nightT * 0.72f);
+        float my = h * (0.20f - (float) Math.sin(nightT * Math.PI) * 0.09f);
+        float mr = Math.min(w, h) * 0.036f;
+
+        double phase = WeatherManager.getMoonPhase();
+        float illum = (float) (0.5 * (1.0 - Math.cos(phase * Math.PI * 2.0)));
+
+        // Moonlit atmospheric halo
+        fillPaint.setShader(new RadialGradient(
+                mx, my, mr * (5.2f + illum * 3.5f),
+                new int[]{
+                        Color.argb(Math.round((0.10f + 0.26f * illum) * 255f), 226, 238, 255),
+                        Color.argb(Math.round((0.04f + 0.10f * illum) * 255f), 186, 214, 255),
+                        0x0094B8F0
+                },
+                new float[]{0f, 0.35f, 1f},
+                Shader.TileMode.CLAMP));
+        canvas.drawCircle(mx, my, mr * 9f, fillPaint);
+        fillPaint.setShader(null);
+
+        // Clip to circular moon disc
+        canvas.save();
+        moonPath.reset();
+        moonPath.addCircle(mx, my, mr, Path.Direction.CW);
+        canvas.clipPath(moonPath);
+
+        // Earthshine base
+        fillPaint.setColor(0x8C121A28);
+        canvas.drawCircle(mx, my, mr, fillPaint);
+
+        // Accurate illuminated crescent / quarter / gibbous / full shape
+        boolean waxing = phase <= 0.5;
+        float k = (float) Math.cos(phase * Math.PI * 2.0); // +1 new, 0 quarter, -1 full
+        float absK = Math.abs(k);
+        fillPaint.setColor(0xFFF6F4EA);
+
+        ovalF.set(mx - mr, my - mr, mx + mr, my + mr);
+        if (waxing) {
+            // Right half lit base
+            canvas.drawArc(ovalF, -90f, 180f, true, fillPaint);
+            ovalF.set(mx - absK * mr, my - mr, mx + absK * mr, my + mr);
+            if (k < 0f) {
+                // Waxing gibbous: add left ellipse
+                canvas.drawOval(ovalF, fillPaint);
+            } else {
+                // Waxing crescent: carve out shadow ellipse
+                fillPaint.setColor(0xFF121A28);
+                canvas.drawOval(ovalF, fillPaint);
+            }
+        } else {
+            // Left half lit base
+            canvas.drawArc(ovalF, 90f, 180f, true, fillPaint);
+            ovalF.set(mx - absK * mr, my - mr, mx + absK * mr, my + mr);
+            if (k < 0f) {
+                // Waning gibbous: add right ellipse
+                canvas.drawOval(ovalF, fillPaint);
+            } else {
+                // Waning crescent: carve out shadow ellipse
+                fillPaint.setColor(0xFF121A28);
+                canvas.drawOval(ovalF, fillPaint);
+            }
+        }
+
+        // Subtle lunar maria
+        fillPaint.setColor(0x2494A3B8);
+        canvas.drawCircle(mx - mr * 0.22f, my - mr * 0.15f, mr * 0.30f, fillPaint);
+        canvas.drawCircle(mx + mr * 0.18f, my + mr * 0.20f, mr * 0.24f, fillPaint);
+        canvas.restore();
+    }
+
+    private void drawProminentClouds(Canvas canvas, int w, int h, boolean night, float densityMul) {
+        float baseR = Math.min(w, h) * 0.115f;
+        for (int i = 0; i < CLOUD_COUNT; i++) {
+            float x = cx[i] * w;
+            float y = cy[i] * h;
+            float sc = cScale[i] * baseR;
+            float[][] lobes = CLOUD_LOBES[i];
+            for (float[] lb : lobes) {
+                float lx = x + lb[0] * sc;
+                float ly = y + lb[1] * sc;
+                float lr = lb[2] * sc * 1.25f;
+                int aTop = Math.min(255, Math.round((night ? 0.24f : 0.34f) * densityMul * 255f));
+                int aMid = Math.min(255, Math.round((night ? 0.12f : 0.18f) * densityMul * 255f));
+                fillPaint.setShader(new RadialGradient(
+                        lx, ly - lr * 0.22f, lr,
+                        night
+                                ? new int[]{Color.argb(aTop, 196, 214, 236), Color.argb(aMid, 120, 142, 170), 0x003C4C62}
+                                : new int[]{Color.argb(aTop, 241, 245, 249), Color.argb(aMid, 203, 213, 225), 0x0094A3B8},
+                        new float[]{0f, 0.52f, 1f},
+                        Shader.TileMode.CLAMP));
+                canvas.drawCircle(lx, ly, lr, fillPaint);
+            }
+        }
+        fillPaint.setShader(null);
+    }
+
+    private void drawRainLines(Canvas canvas, int w, int h, float dx, float baseLen, float varLen, boolean storm) {
         for (int i = 0; i < PARTICLE_COUNT; i++) {
             float x = px[i] * w;
             float y = py[i] * h;
-            float len = 24f + pSize[i] * 18f;
-            strokePaint.setStrokeWidth(1.3f + pSize[i] * 0.65f);
-            strokePaint.setColor(Color.argb(pAlpha[i], 190, 224, 255));
+            float len = baseLen + pSize[i] * varLen;
+            int alpha = Math.min(255, Math.round(((storm ? 0.22f : 0.18f) + (i % 5) * 0.042f) * 255f));
+            strokePaint.setStrokeWidth(1.2f + pSize[i] * 0.55f);
+            strokePaint.setColor(Color.argb(alpha, 202, 230, 255));
             canvas.drawLine(x, y, x + dx, y + len, strokePaint);
         }
     }
 
+    private void drawLightning(Canvas canvas, int w, int h) {
+        if (lightningAlpha <= 0.01f) return;
+        fillPaint.setColor(Color.argb(Math.round(lightningAlpha * 72f), 218, 234, 255));
+        canvas.drawRect(0, 0, w, h, fillPaint);
+
+        if (hasBolt) {
+            boltPath.reset();
+            boltPath.moveTo(boltX[0], boltY[0]);
+            for (int i = 1; i < boltX.length; i++) {
+                boltPath.lineTo(boltX[i], boltY[i]);
+            }
+            // Outer blue-white glow
+            boltPaint.setStrokeWidth(7.5f);
+            boltPaint.setColor(Color.argb(Math.round(lightningAlpha * 95f), 147, 197, 253));
+            canvas.drawPath(boltPath, boltPaint);
+            // Crisp white core
+            boltPaint.setStrokeWidth(2.6f);
+            boltPaint.setColor(Color.argb(Math.round(lightningAlpha * 238f), 245, 250, 255));
+            canvas.drawPath(boltPath, boltPaint);
+        }
+    }
+
     private void drawSnow(Canvas canvas, int w, int h) {
+        // Icy horizon frost mist
+        fillPaint.setShader(new LinearGradient(
+                0f, h * 0.72f, 0f, h,
+                0x00DBEAFE, 0x24DBEAFE, Shader.TileMode.CLAMP));
+        canvas.drawRect(0f, h * 0.72f, w, h, fillPaint);
+        fillPaint.setShader(null);
+
         for (int i = 0; i < PARTICLE_COUNT; i++) {
-            float x = px[i] * w;
-            float y = py[i] * h;
-            boolean foreground = (i % 4 == 0);
-            float r = foreground ? (3.2f + pSize[i] * 2.2f) : (1.7f + pSize[i] * 1.4f);
-            int alpha = Math.min(110, pAlpha[i] + (foreground ? 26 : 12));
-            fillPaint.setColor(Color.argb(alpha, 232, 242, 255));
-            canvas.drawCircle(x, y, r, fillPaint);
+            int depth = (i % 6 == 0) ? 2 : (i % 3 == 0 ? 1 : 0);
+            float rad = (depth == 2) ? (4.0f + pSize[i] * 2.2f) : (depth == 1 ? (2.1f + pSize[i] * 1.1f) : (1.1f + pSize[i] * 0.6f));
+            float sx = px[i] * w;
+            float sy = py[i] * h;
+            if (depth == 2) {
+                fillPaint.setShader(new RadialGradient(
+                        sx, sy, rad * 1.4f,
+                        new int[]{0x9EF8FCFF, 0x48E2F0FF, 0x00E2F0FF},
+                        new float[]{0f, 0.55f, 1f},
+                        Shader.TileMode.CLAMP));
+                canvas.drawCircle(sx, sy, rad * 1.4f, fillPaint);
+                fillPaint.setShader(null);
+            } else {
+                fillPaint.setColor(Color.argb(depth == 1 ? 124 : 68, 238, 246, 255));
+                canvas.drawCircle(sx, sy, rad, fillPaint);
+            }
         }
     }
 
-    private void drawClouds(Canvas canvas, int w, int h) {
-        for (int i = 0; i < CLOUD_COUNT; i++) {
-            float x = cx[i] * w;
-            float y = cy[i] * h;
-            float scaleX = 1.55f * (cRadius[i] / 0.30f);
-            float scaleY = 0.58f * (cRadius[i] / 0.30f);
-            shaderMatrix.reset();
-            shaderMatrix.setScale(scaleX, scaleY);
-            shaderMatrix.postTranslate(x, y);
-            cloudGradient.setLocalMatrix(shaderMatrix);
-            canvas.drawRect(0, 0, w, h, cloudPaint);
-        }
-    }
-
-    private void drawSun(Canvas canvas, int w, int h) {
-        float pulse = 1.0f + 0.06f * (float) Math.sin(elapsedSec * 0.7f);
-        shaderMatrix.reset();
-        shaderMatrix.setScale(pulse, pulse);
-        shaderMatrix.postTranslate(w * 0.88f, h * 0.06f);
-        sunGradient.setLocalMatrix(shaderMatrix);
-        canvas.drawRect(0, 0, w, h, sunPaint);
-
-        // Three warm diagonal sunbeams
-        strokePaint.setStrokeWidth(w * 0.062f);
-        strokePaint.setColor(Color.argb(18, 253, 224, 138));
-        canvas.drawLine(w * 0.94f, -h * 0.05f, w * 0.58f, h * 0.54f, strokePaint);
-        strokePaint.setStrokeWidth(w * 0.042f);
-        strokePaint.setColor(Color.argb(14, 253, 224, 138));
-        canvas.drawLine(w * 0.82f, -h * 0.05f, w * 0.42f, h * 0.46f, strokePaint);
-        strokePaint.setStrokeWidth(w * 0.028f);
-        strokePaint.setColor(Color.argb(11, 253, 224, 138));
-        canvas.drawLine(w * 0.72f, -h * 0.05f, w * 0.30f, h * 0.36f, strokePaint);
-
-        // Floating golden sunlit motes
-        for (int i = 0; i < 24; i++) {
-            float twinkle = 0.45f + 0.55f * (float) Math.sin(elapsedSec * 1.1f + pPhase[i]);
-            int a = (int) (36 * twinkle);
-            fillPaint.setColor(Color.argb(a, 253, 230, 138));
-            canvas.drawCircle(px[i] * w, py[i] * h, 1.3f + pSize[i] * 1.0f, fillPaint);
-        }
-    }
-
-    private void drawStars(Canvas canvas, int w, int h) {
-        for (int i = 0; i < 36; i++) {
-            float x = px[i] * w;
-            float y = py[i] * h * 0.48f;
-            float twinkle = 0.45f + 0.55f * (float) Math.sin(elapsedSec * 1.35f + pPhase[i]);
-            int alpha = (int) ((20 + pAlpha[i] * 0.85f) * twinkle);
-            fillPaint.setColor(Color.argb(Math.min(96, alpha), 232, 238, 248));
-            canvas.drawCircle(x, y, 1.1f + pSize[i] * 0.9f, fillPaint);
-        }
-
-        // Occasional gentle shooting star every 9 seconds
-        float cycle = elapsedSec % 9.0f;
-        if (cycle < 0.75f) {
-            float t = cycle / 0.75f;
-            float startX = w * 0.72f - t * w * 0.24f;
-            float startY = h * 0.07f + t * h * 0.14f;
-            float fade = (float) Math.sin(t * Math.PI);
-            strokePaint.setStrokeWidth(2.0f);
-            strokePaint.setColor(Color.argb((int) (90 * fade), 244, 243, 248));
-            canvas.drawLine(startX, startY, startX + w * 0.055f, startY - h * 0.032f, strokePaint);
-        }
-    }
-
-    private void drawWind(Canvas canvas, int w, int h, float alphaMul) {
+    private void drawWind(Canvas canvas, int w, int h) {
+        // Curved translucent wind ribbons
         strokePaint.setStrokeWidth(1.8f);
-        for (int i = 0; i < WIND_COUNT; i++) {
-            float x = wx[i] * w;
-            float y = wy[i] * h + (float) Math.sin(elapsedSec * 1.6f + i) * 7f;
-            float len = wLen[i] * w;
-            int a = Math.max(10, (int) (wAlpha[i] * alphaMul));
-            strokePaint.setColor(Color.argb(a, 212, 222, 236));
-            canvas.drawLine(x, y, x + len, y - 4f, strokePaint);
+        for (int i = 0; i < 24; i++) {
+            float rx = px[i] * w;
+            float ry = py[i] * h + (float) Math.sin(elapsedSec * 2.0f + pPhase[i]) * 14f;
+            float len = w * (0.10f + pSize[i] * 0.07f);
+            strokePaint.setShader(new LinearGradient(
+                    rx, ry, rx + len, ry,
+                    new int[]{0x00E2F2E8, 0x44E2F2E8, 0x00E2F2E8},
+                    new float[]{0f, 0.45f, 1f},
+                    Shader.TileMode.CLAMP));
+            windPath.reset();
+            windPath.moveTo(rx, ry);
+            windPath.quadTo(rx + len * 0.5f, ry - 12f * (float) Math.sin(elapsedSec * 2.2f + i), rx + len, ry - 4f);
+            canvas.drawPath(windPath, strokePaint);
+        }
+        strokePaint.setShader(null);
+
+        // Swirling wind-carried glowing forest motes
+        fillPaint.setColor(0x58D9F99D);
+        for (int j = 24; j < 52; j++) {
+            float mx = px[j] * w;
+            float my = py[j] * h;
+            canvas.save();
+            canvas.rotate((float) Math.toDegrees(Math.sin(elapsedSec * 3.0f + j)), mx, my);
+            ovalF.set(mx - (2.8f + pSize[j]), my - (1.4f + pSize[j] * 0.4f),
+                    mx + (2.8f + pSize[j]), my + (1.4f + pSize[j] * 0.4f));
+            canvas.drawOval(ovalF, fillPaint);
+            canvas.restore();
         }
     }
 }

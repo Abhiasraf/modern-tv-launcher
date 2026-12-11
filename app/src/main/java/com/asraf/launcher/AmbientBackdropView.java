@@ -27,6 +27,7 @@ public class AmbientBackdropView extends View {
     private float focalX = 0.22f;
     private float focalY = 0.38f;
     private boolean glowEnabled = true;
+    private boolean transparentBase = false;
     private ValueAnimator animator;
 
     private int cachedW = -1;
@@ -47,6 +48,12 @@ public class AmbientBackdropView extends View {
         if (!enabled && animator != null) {
             animator.cancel();
         }
+        invalidate();
+    }
+
+    public void setTransparentBase(boolean transparent) {
+        if (this.transparentBase == transparent) return;
+        this.transparentBase = transparent;
         invalidate();
     }
 
@@ -108,8 +115,12 @@ public class AmbientBackdropView extends View {
         int h = getHeight();
         if (w <= 0 || h <= 0) return;
 
-        // Deep OLED obsidian base
-        canvas.drawColor(BASE_COLOR);
+        // Deep OLED obsidian base when 3D forest is off; soft living-green scrim when 3D forest is on
+        if (transparentBase) {
+            canvas.drawColor(0x46050A07);
+        } else {
+            canvas.drawColor(BASE_COLOR);
+        }
         if (!glowEnabled) return;
 
         float radius = Math.max(w, h) * 0.72f;

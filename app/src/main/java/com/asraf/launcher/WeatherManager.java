@@ -26,8 +26,28 @@ public class WeatherManager {
         CLEAR_NIGHT,
         CLOUDY,
         RAIN,
+        STORM,
         SNOW,
         WIND
+    }
+
+    public static double getMoonPhase() {
+        double synodic = 29.53058867;
+        long knownNewMoonMs = 947182440000L; // 2000-01-06 18:14:00 UTC
+        double days = (System.currentTimeMillis() - knownNewMoonMs) / 86400000.0;
+        double phase = ((days % synodic) + synodic) % synodic;
+        return phase / synodic;
+    }
+
+    public static String getMoonPhaseName(double p) {
+        if (p < 0.03 || p > 0.97) return "New Moon";
+        if (p < 0.22) return "Waxing Crescent";
+        if (p < 0.28) return "First Quarter";
+        if (p < 0.47) return "Waxing Gibbous";
+        if (p < 0.53) return "Full Moon";
+        if (p < 0.72) return "Waning Gibbous";
+        if (p < 0.78) return "Last Quarter";
+        return "Waning Crescent";
     }
 
     public static class HourPoint {
@@ -117,6 +137,7 @@ public class WeatherManager {
                 case CLEAR_NIGHT: return "☾";
                 case CLOUDY: return "☁";
                 case RAIN: return "☂";
+                case STORM: return "⛈";
                 case SNOW: return "❄";
                 case WIND: return "〰";
                 default: return "☁";
@@ -124,7 +145,7 @@ public class WeatherManager {
         }
 
         public static String labelForCode(int code, Condition condition, boolean windy) {
-            if (code >= 95) return "Storm";
+            if (condition == Condition.STORM || code >= 95) return "Thunderstorm";
             switch (condition) {
                 case SUN: return windy ? "Sunny & Breezy" : "Clear";
                 case CLEAR_NIGHT: return windy ? "Clear & Breezy" : "Clear";
@@ -139,10 +160,13 @@ public class WeatherManager {
         }
 
         public static Condition mapCondition(int code, float windKmh, boolean isDay) {
+            if (code >= 95) {
+                return Condition.STORM;
+            }
             if (code == 71 || code == 73 || code == 75 || code == 77 || code == 85 || code == 86) {
                 return Condition.SNOW;
             }
-            if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95) {
+            if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) {
                 return Condition.RAIN;
             }
             if (windKmh >= 30f && code <= 3) {

@@ -26,10 +26,15 @@ import android.text.format.DateFormat;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.animation.Interpolator;
 import android.view.animation.PathInterpolator;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -90,9 +95,12 @@ public class MainActivity extends Activity {
     private final Map<String, UtilitySpec> utilCatalog = new LinkedHashMap<>();
 
     private LauncherPrefs prefs;
+    private WebView sylvaWebView;
+    private boolean sylvaLoaded = false;
     private AmbientBackdropView backdrop;
     private WeatherEffectView weatherEffectView;
     private View nightDimOverlay;
+    private VideoScreensaverDialog activeScreensaver;
     private LinearLayout heroRow;
     private LinearLayout utilRow;
     private TextView clockView;
@@ -138,6 +146,20 @@ public class MainActivity extends Activity {
         public void run() {
             refreshWeatherAsync(false);
             handler.postDelayed(this, WEATHER_REFRESH_MS);
+        }
+    };
+
+    private final Runnable idleAmbientRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            if ((allAppsDialog != null && allAppsDialog.isShowing())
+                    || (settingsDialog != null && settingsDialog.isShowing())
+                    || (forecastDialog != null && forecastDialog.isShowing())
+                    || (activeScreensaver != null && activeScreensaver.isShowing())) {
+                return;
+            }
+            launchAmbientScreensaver();
         }
     };
 
@@ -258,20 +280,44 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Prevent TV from sleeping in 20 min while launcher is active; screensaver handles sleep schedule
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = new LauncherPrefs(this);
         initCatalogs();
 
         FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(0xFF0A100C);
         root.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Layer 0: Exact canonical <SylvaHero /> (living-green) Three.js WebGL backdrop
+        sylvaWebView = buildSylvaWebView();
+        root.addView(sylvaWebView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         backdrop = new AmbientBackdropView(this);
         backdrop.setGlowEnabled(prefs.isAmbientGlowEnabled());
+        backdrop.setTransparentBase(prefs.isSylva3dEnabled());
         root.addView(backdrop, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         weatherEffectView = new WeatherEffectView(this);
         weatherEffectView.setEffectEnabled(prefs.isShowWeather() && prefs.isWeatherEffectsEnabled());
+        weatherEffectView.setAtmosphereCallback(new WeatherEffectView.AtmosphereCallback() {
+            @Override
+            public void onLightningFlash(float alpha) {
+                if (sylvaWebView != null && sylvaLoaded && prefs.isSylva3dEnabled()) {
+                    sylvaWebView.evaluateJavascript("window.__setTvLightning && window.__setTvLightning(" + alpha + ");", null);
+                }
+            }
+
+            @Override
+            public void onBreezeSway(float nx, float ny) {
+                if (sylvaWebView != null && sylvaLoaded && prefs.isSylva3dEnabled()) {
+                    sylvaWebView.evaluateJavascript("window.__setTvBreeze && window.__setTvBreeze(" + nx + "," + ny + ");", null);
+                }
+            }
+        });
         root.addView(weatherEffectView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -342,7 +388,7 @@ public class MainActivity extends Activity {
         utilRow.setElevation(dp(10));
         utilRow.setBackground(new RefractiveGlassDrawable(
                 dp(99), dpF(1f), dpF(1.5f),
-                0x8A12141E, 0x8A12141E, 0, false));
+                0x7A0B120E, 0x7A0B120E, 0, false));
 
         utilScroll.addView(utilRow, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -519,11 +565,82 @@ public class MainActivity extends Activity {
         return new UtilitySpec(id, new String[]{id}, id, p[2], p[3]);
     }
 
+    private WebView buildSylvaWebView() {
+        WebView wv = new WebView(this);
+        wv.setBackgroundColor(0xFF141B15);
+        wv.setFocusable(false);
+        wv.setFocusableInTouchMode(false);
+        wv.setClickable(false);
+        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        WebSettings ws = wv.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setAllowFileAccess(true);
+        ws.setDomStorageEnabled(true);
+        ws.setMediaPlaybackRequiresUserGesture(false);
+        wv.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                sylvaLoaded = true;
+                syncForestAtmosphere();
+            }
+        });
+        if (prefs.isSylva3dEnabled()) {
+            wv.loadUrl("file:///android_asset/sylva_scene.html");
+        } else {
+            wv.setVisibility(View.GONE);
+        }
+        return wv;
+    }
+
+    private void syncForestAtmosphere() {
+        if (sylvaWebView == null || !sylvaLoaded || !prefs.isSylva3dEnabled()) return;
+        Calendar cal = Calendar.getInstance();
+        float hour = cal.get(Calendar.HOUR_OF_DAY) + cal.get(Calendar.MINUTE) / 60f;
+        WeatherManager.Condition cond = (currentWeather != null) ? currentWeather.condition : WeatherManager.Condition.SUN;
+        boolean night = (cond == WeatherManager.Condition.CLEAR_NIGHT || hour < 6.0f || hour >= 19.5f);
+        boolean golden = !night && (hour < 8.2f || hour > 16.8f);
+
+        String filter;
+        if (cond == WeatherManager.Condition.STORM) {
+            filter = "brightness(0.46) contrast(1.18) saturate(0.72) hue-rotate(24deg)";
+        } else if (night) {
+            if (cond == WeatherManager.Condition.RAIN) {
+                filter = "brightness(0.40) contrast(1.16) saturate(0.65) hue-rotate(22deg)";
+            } else if (cond == WeatherManager.Condition.SNOW) {
+                filter = "brightness(0.56) contrast(1.10) saturate(0.50) hue-rotate(30deg)";
+            } else {
+                filter = "brightness(0.48) contrast(1.18) saturate(0.78) hue-rotate(20deg)";
+            }
+        } else if (cond == WeatherManager.Condition.RAIN) {
+            filter = "brightness(0.64) contrast(1.08) saturate(0.80) hue-rotate(14deg)";
+        } else if (cond == WeatherManager.Condition.SNOW) {
+            filter = "brightness(0.84) contrast(1.04) saturate(0.52) hue-rotate(28deg)";
+        } else if (cond == WeatherManager.Condition.CLOUDY) {
+            filter = "brightness(0.74) contrast(1.03) saturate(0.76) hue-rotate(8deg)";
+        } else if (golden) {
+            filter = "brightness(0.95) contrast(1.06) saturate(1.26) sepia(0.22) hue-rotate(-10deg)";
+        } else {
+            filter = "brightness(1.06) contrast(1.04) saturate(1.18)";
+        }
+        sylvaWebView.evaluateJavascript("window.__setTvAtmosphere && window.__setTvAtmosphere('" + filter + "');", null);
+    }
+
     private void applyDisplayPrefs() {
+        boolean use3d = prefs.isSylva3dEnabled();
         backdrop.setGlowEnabled(prefs.isAmbientGlowEnabled());
+        backdrop.setTransparentBase(use3d);
+        if (sylvaWebView != null) {
+            sylvaWebView.setVisibility(use3d ? View.VISIBLE : View.GONE);
+            if (use3d && !sylvaLoaded) {
+                sylvaWebView.loadUrl("file:///android_asset/sylva_scene.html");
+            } else if (use3d) {
+                syncForestAtmosphere();
+            }
+        }
         vpnPill.setVisibility(prefs.isShowVpnPill() ? View.VISIBLE : View.GONE);
         updateClock();
         updateNightDim();
+        resetIdleTimer();
     }
 
     private void updateNightDim() {
@@ -569,6 +686,11 @@ public class MainActivity extends Activity {
         updateClock();
         scheduleNextClockTick();
         weatherEffectView.setActive(true);
+        if (sylvaWebView != null && prefs.isSylva3dEnabled()) {
+            sylvaWebView.onResume();
+            sylvaWebView.resumeTimers();
+            syncForestAtmosphere();
+        }
         handler.removeCallbacks(weatherTicker);
         if (!WeatherManager.isCacheFresh(prefs)) {
             refreshWeatherAsync(false);
@@ -577,6 +699,7 @@ public class MainActivity extends Activity {
         if (UpdateManager.shouldAutoCheck(prefs)) {
             checkForUpdatesAsync(false);
         }
+        resetIdleTimer();
     }
 
     @Override
@@ -584,7 +707,12 @@ public class MainActivity extends Activity {
         super.onPause();
         handler.removeCallbacks(clockTicker);
         handler.removeCallbacks(weatherTicker);
+        handler.removeCallbacks(idleAmbientRunnable);
         weatherEffectView.setActive(false);
+        if (sylvaWebView != null) {
+            sylvaWebView.onPause();
+            sylvaWebView.pauseTimers();
+        }
     }
 
     @Override
@@ -605,9 +733,44 @@ public class MainActivity extends Activity {
         if (forecastDialog != null && forecastDialog.isShowing()) {
             forecastDialog.dismiss();
         }
+        if (activeScreensaver != null && activeScreensaver.isShowing()) {
+            activeScreensaver.dismiss();
+        }
+        if (sylvaWebView != null) {
+            sylvaWebView.destroy();
+            sylvaWebView = null;
+        }
         unregisterPackageReceiver();
         ioExecutor.shutdownNow();
         super.onDestroy();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        resetIdleTimer();
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        resetIdleTimer();
+        return super.dispatchTouchEvent(ev);
+    }
+
+    private void resetIdleTimer() {
+        handler.removeCallbacks(idleAmbientRunnable);
+        int idleMins = prefs.getIdleScreensaverMinutes();
+        if (idleMins > 0) {
+            handler.postDelayed(idleAmbientRunnable, idleMins * 60_000L);
+        }
+    }
+
+    private void launchAmbientScreensaver() {
+        if (activeScreensaver != null && activeScreensaver.isShowing()) return;
+        activeScreensaver = new VideoScreensaverDialog(this, prefs, currentWeather,
+                R.raw.screensaver_ambient, false);
+        activeScreensaver.setOnDismissListener(d -> resetIdleTimer());
+        activeScreensaver.show();
     }
 
     @Override
@@ -1088,10 +1251,10 @@ public class MainActivity extends Activity {
         card.addView(footerRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Refractive Cinema GlassDrawable (obsidian + HomeTone wash + caustic sheen + directional focus rim)
+        // Refractive Living-Green GlassDrawable (1-1 with SylvaHero mockup)
         RefractiveGlassDrawable cardBg = new RefractiveGlassDrawable(
                 dp(20), dpF(1f), dpF(1.75f),
-                0xA811131D, 0xCC161926,
+                0x860B120E, 0xC20E1812,
                 spec.accent, true);
         card.setBackground(cardBg);
 
@@ -1213,13 +1376,16 @@ public class MainActivity extends Activity {
                 .setTitle("TV Power & Screensavers")
                 .setItems(items, (d, which) -> {
                     if (which == 0) {
-                        new VideoScreensaverDialog(this, prefs, currentWeather,
-                                R.raw.screensaver_fireplace, true).show();
+                        activeScreensaver = new VideoScreensaverDialog(this, prefs, currentWeather,
+                                R.raw.screensaver_fireplace, true);
+                        activeScreensaver.setOnDismissListener(dd -> resetIdleTimer());
+                        activeScreensaver.show();
                     } else if (which == 1) {
-                        new VideoScreensaverDialog(this, prefs, currentWeather,
-                                R.raw.screensaver_ambient, false).show();
+                        launchAmbientScreensaver();
                     } else if (which == 2) {
-                        new OledScreensaverDialog(this, prefs, currentWeather, false).show();
+                        OledScreensaverDialog oled = new OledScreensaverDialog(this, prefs, currentWeather, false);
+                        oled.setOnDismissListener(dd -> resetIdleTimer());
+                        oled.show();
                     } else if (which == 3) {
                         if (!HomeButtonService.triggerSleep()) {
                             Toast.makeText(this, "Enable Home Button Shortcut in Accessibility for Sleep",
@@ -1493,19 +1659,20 @@ public class MainActivity extends Activity {
         if (effects) {
             weatherEffectView.setWeather(currentWeather.condition, currentWeather.windy);
         }
+        syncForestAtmosphere();
     }
 
     private RefractiveGlassDrawable createGlassCapsule(int toneColor) {
         return new RefractiveGlassDrawable(
                 dp(99), dpF(1f), dpF(1.5f),
-                0x8512141E, 0xCC1E2233,
+                0x7C0B120E, 0xBD121E17,
                 toneColor, false);
     }
 
     private RefractiveGlassDrawable createDockItemDrawable(int toneColor) {
         return new RefractiveGlassDrawable(
                 dp(99), dpF(1f), dpF(1.75f),
-                0x00000000, 0xCC161926,
+                0x00000000, 0xC20E1812,
                 toneColor, true);
     }
 
@@ -1539,6 +1706,7 @@ public class MainActivity extends Activity {
         clockView.setText(timeFmt.format(now));
         dateView.setText(dateFmt.format(now).toUpperCase(locale));
         updateNightDim();
+        syncForestAtmosphere();
     }
 
     private void scheduleNextClockTick() {

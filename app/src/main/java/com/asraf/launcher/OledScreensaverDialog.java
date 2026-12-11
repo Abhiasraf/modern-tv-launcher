@@ -178,6 +178,17 @@ public class OledScreensaverDialog extends Dialog {
         if (ambientMode) {
             handler.postDelayed(auraRunnable, 12000L);
         }
+
+        int durationMins = prefs.getScreensaverDurationMinutes();
+        if (durationMins > 0) {
+            handler.postDelayed(() -> {
+                if (!isShowing()) return;
+                Window w = getWindow();
+                if (w != null) w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                dismiss();
+                HomeButtonService.triggerSleep();
+            }, durationMins * 60_000L);
+        }
     }
 
     @Override
