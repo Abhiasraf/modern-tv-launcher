@@ -166,7 +166,7 @@ public class AllAppsDialog extends Dialog {
                 String label = (cs != null && cs.length() > 0) ? cs.toString() : pkg;
                 Drawable icon = null;
                 try {
-                    icon = pm.getApplicationIcon(pkg);
+                    icon = MainActivity.loadAppArtwork(pm, pkg, true);
                 } catch (Exception ignored) {
                 }
                 entries.add(new AppEntry(pkg, label, icon));
@@ -248,11 +248,17 @@ public class AllAppsDialog extends Dialog {
         tile.setClickable(true);
 
         ImageView icon = new ImageView(getContext());
-        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         if (entry.icon != null) {
             icon.setImageDrawable(entry.icon);
         }
-        tile.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        if (MainActivity.isWideBanner(entry.icon)) {
+            icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            MainActivity.applyRoundedClip(icon, dp(10));
+            tile.addView(icon, new LinearLayout.LayoutParams(dp(104), dp(58)));
+        } else {
+            icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            tile.addView(icon, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        }
 
         TextView label = new TextView(getContext());
         label.setText(entry.label);

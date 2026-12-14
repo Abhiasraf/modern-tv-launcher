@@ -6,8 +6,11 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Color;
+import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -29,6 +32,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.view.animation.Interpolator;
 import android.view.animation.PathInterpolator;
@@ -205,19 +209,24 @@ public class MainActivity extends Activity {
         final String[] candidatePkgs;
         final String fallbackLabel;
         final boolean isUtility;
+        final boolean compactHero;
         final View containerView;
         final TextView labelView;
         final ImageView iconView;
+        final FrameLayout iconWrap;
         volatile String resolvedPkg;
 
         DynamicBinding(String[] candidatePkgs, String fallbackLabel, boolean isUtility,
-                       View containerView, TextView labelView, ImageView iconView) {
+                       boolean compactHero, View containerView, TextView labelView,
+                       ImageView iconView, FrameLayout iconWrap) {
             this.candidatePkgs = candidatePkgs;
             this.fallbackLabel = fallbackLabel;
             this.isUtility = isUtility;
+            this.compactHero = compactHero;
             this.containerView = containerView;
             this.labelView = labelView;
             this.iconView = iconView;
+            this.iconWrap = iconWrap;
             this.resolvedPkg = candidatePkgs[0];
         }
     }
@@ -1097,7 +1106,7 @@ public class MainActivity extends Activity {
     private View buildHeroCard(HeroSpec spec, float focalX, boolean compact) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(22), dp(20), dp(22), dp(18));
+        card.setPadding(dp(compact ? 18 : 22), dp(20), dp(compact ? 18 : 22), dp(18));
         card.setFocusable(true);
         card.setClickable(true);
         card.setElevation(dp(4));
@@ -1124,10 +1133,14 @@ public class MainActivity extends Activity {
         TextView badge = new TextView(this);
         badge.setText(spec.badge);
         badge.setTextColor(spec.accent);
-        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-        badge.setLetterSpacing(0.16f);
+        badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, compact ? 9 : 10);
+        badge.setLetterSpacing(compact ? 0.11f : 0.16f);
         badge.setTypeface(TF_MEDIUM);
-        topRow.addView(badge);
+        badge.setSingleLine(true);
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        badgeLp.leftMargin = dp(6);
+        topRow.addView(badge, badgeLp);
 
         card.addView(topRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1146,7 +1159,7 @@ public class MainActivity extends Activity {
         title.setEllipsize(TextUtils.TruncateAt.END);
         card.addView(title);
 
-        DynamicBinding binding = new DynamicBinding(spec.candidatePkgs, spec.title, false, card, title, iconView);
+        DynamicBinding binding = new DynamicBinding(spec.candidatePkgs, spec.title, false, compact, card, title, iconView, iconWrap);
         dynamicBindings.add(binding);
 
         // Subtitle
@@ -1239,7 +1252,7 @@ public class MainActivity extends Activity {
         lp.leftMargin = dp(10);
         pill.addView(label, lp);
 
-        DynamicBinding binding = new DynamicBinding(spec.candidatePkgs, spec.label, true, pill, label, icon);
+        DynamicBinding binding = new DynamicBinding(spec.candidatePkgs, spec.label, true, false, pill, label, icon, null);
         dynamicBindings.add(binding);
 
         RefractiveGlassDrawable focusBg = createDockItemDrawable(spec.accent);
@@ -1685,7 +1698,7 @@ public class MainActivity extends Activity {
                     } catch (Exception ignored) {
                     }
                     try {
-                        icon = pm.getApplicationIcon(resolvedPkg);
+                        icon = loadAppArtwork(pm, resolvedPkg, !b.isUtility);
                     } catch (Exception ignored) {
                     }
                 }
@@ -1696,6 +1709,31 @@ public class MainActivity extends Activity {
                 for (ResolvedAppInfo r : results) {
                     r.binding.resolvedPkg = r.resolvedPkg;
                     r.binding.labelView.setText(r.label);
+                    if (!r.binding.isUtility && r.binding.iconWrap != null) {
+                        if (isWideBanner(r.icon)) {
+                            ViewGroup.LayoutParams wrapLp = r.binding.iconWrap.getLayoutParams();
+                            wrapLp.width = dp(r.binding.compactHero ? 92 : 108);
+                            wrapLp.height = dp(r.binding.compactHero ? 52 : 60);
+                            r.binding.iconWrap.setLayoutParams(wrapLp);
+                            r.binding.iconWrap.setPadding(0, 0, 0, 0);
+                            applyRoundedClip(r.binding.iconWrap, dp(12));
+                            FrameLayout.LayoutParams ivLp = new FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+                            r.binding.iconView.setLayoutParams(ivLp);
+                            r.binding.iconView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                        } else {
+                            ViewGroup.LayoutParams wrapLp = r.binding.iconWrap.getLayoutParams();
+                            wrapLp.width = dp(54);
+                            wrapLp.height = dp(54);
+                            r.binding.iconWrap.setLayoutParams(wrapLp);
+                            r.binding.iconWrap.setPadding(dp(8), dp(8), dp(8), dp(8));
+                            r.binding.iconWrap.setClipToOutline(false);
+                            FrameLayout.LayoutParams ivLp = new FrameLayout.LayoutParams(dp(38), dp(38));
+                            ivLp.gravity = Gravity.CENTER;
+                            r.binding.iconView.setLayoutParams(ivLp);
+                            r.binding.iconView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                        }
+                    }
                     r.binding.iconView.setImageDrawable(r.icon);
                     if (r.binding.isUtility && hideMissing && !r.installed) {
                         r.binding.containerView.setVisibility(View.GONE);
@@ -1706,6 +1744,105 @@ public class MainActivity extends Activity {
                 }
             });
         });
+    }
+
+    static Drawable loadAppArtwork(PackageManager pm, String pkg, boolean preferBanner) {
+        ResolveInfo leanbackRi = resolveMainActivity(pm, pkg, Intent.CATEGORY_LEANBACK_LAUNCHER);
+        ResolveInfo launcherRi = resolveMainActivity(pm, pkg, Intent.CATEGORY_LAUNCHER);
+        ApplicationInfo appInfo = null;
+        try {
+            appInfo = pm.getApplicationInfo(pkg, 0);
+        } catch (Exception ignored) {
+        }
+
+        if (preferBanner) {
+            Drawable d = loadBannerOrLogo(pm, leanbackRi, appInfo);
+            if (d != null) return d;
+        }
+
+        if (leanbackRi != null) {
+            try {
+                Drawable d = leanbackRi.loadIcon(pm);
+                if (d != null) return d;
+            } catch (Exception ignored) {
+            }
+        }
+        if (launcherRi != null) {
+            try {
+                Drawable d = launcherRi.loadIcon(pm);
+                if (d != null) return d;
+            } catch (Exception ignored) {
+            }
+        }
+        try {
+            Drawable d = pm.getApplicationIcon(pkg);
+            if (d != null) return d;
+        } catch (Exception ignored) {
+        }
+        return loadBannerOrLogo(pm, leanbackRi, appInfo);
+    }
+
+    private static Drawable loadBannerOrLogo(PackageManager pm, ResolveInfo leanbackRi, ApplicationInfo appInfo) {
+        if (leanbackRi != null && leanbackRi.activityInfo != null) {
+            try {
+                Drawable b = leanbackRi.activityInfo.loadBanner(pm);
+                if (b != null) return b;
+            } catch (Exception ignored) {
+            }
+        }
+        if (appInfo != null) {
+            try {
+                Drawable b = appInfo.loadBanner(pm);
+                if (b != null) return b;
+            } catch (Exception ignored) {
+            }
+        }
+        if (leanbackRi != null && leanbackRi.activityInfo != null) {
+            try {
+                Drawable l = leanbackRi.activityInfo.loadLogo(pm);
+                if (l != null) return l;
+            } catch (Exception ignored) {
+            }
+        }
+        if (appInfo != null) {
+            try {
+                Drawable l = appInfo.loadLogo(pm);
+                if (l != null) return l;
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static ResolveInfo resolveMainActivity(PackageManager pm, String pkg, String category) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_MAIN);
+            intent.addCategory(category);
+            intent.setPackage(pkg);
+            List<ResolveInfo> list = pm.queryIntentActivities(intent, 0);
+            if (list != null && !list.isEmpty()) {
+                return list.get(0);
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    static boolean isWideBanner(Drawable d) {
+        if (d == null) return false;
+        int w = d.getIntrinsicWidth();
+        int h = d.getIntrinsicHeight();
+        return w > 0 && h > 0 && w > h * 1.25f;
+    }
+
+    static void applyRoundedClip(View v, final int radiusPx) {
+        v.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
+            }
+        });
+        v.setClipToOutline(true);
     }
 
     void launchPackage(String pkg, String name) {
