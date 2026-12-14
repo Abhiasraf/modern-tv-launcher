@@ -1393,6 +1393,12 @@ public class MainActivity extends Activity {
                 rebuildAppRows();
             });
         }
+        boolean preferIconNow = prefs.isPreferAppIcon(resolvedPkg);
+        options.add(preferIconNow ? "Use TV Banner Logo" : "Use Standard App Icon");
+        actions.add(() -> {
+            prefs.setPreferAppIcon(resolvedPkg, !preferIconNow);
+            refreshAppsAsync();
+        });
         options.add("Customize Launcher…");
         actions.add(this::showLauncherSettingsDialog);
         options.add("App Info");
@@ -1698,7 +1704,8 @@ public class MainActivity extends Activity {
                     } catch (Exception ignored) {
                     }
                     try {
-                        icon = loadAppArtwork(pm, resolvedPkg, !b.isUtility);
+                        boolean preferBanner = !b.isUtility && !prefs.isPreferAppIcon(resolvedPkg);
+                        icon = loadAppArtwork(pm, resolvedPkg, preferBanner);
                     } catch (Exception ignored) {
                     }
                 }

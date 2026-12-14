@@ -166,7 +166,8 @@ public class AllAppsDialog extends Dialog {
                 String label = (cs != null && cs.length() > 0) ? cs.toString() : pkg;
                 Drawable icon = null;
                 try {
-                    icon = MainActivity.loadAppArtwork(pm, pkg, true);
+                    boolean preferBanner = !("com.farzie.tv".equals(pkg) || "com.asraf.tv".equals(pkg));
+                    icon = MainActivity.loadAppArtwork(pm, pkg, preferBanner);
                 } catch (Exception ignored) {
                 }
                 entries.add(new AppEntry(pkg, label, icon));

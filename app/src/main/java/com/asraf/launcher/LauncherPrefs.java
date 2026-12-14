@@ -176,6 +176,20 @@ public class LauncherPrefs {
         }
     }
 
+    /**
+     * Per-package logo style preference for Watch Now Hero cards:
+     * returns true to prefer the app's live android:icon (e.g. Farzie TV / Asraf TV),
+     * or false to prefer the Android TV Leanback banner.
+     */
+    public boolean isPreferAppIcon(String pkg) {
+        boolean defaultIcon = "com.farzie.tv".equals(pkg) || "com.asraf.tv".equals(pkg);
+        return prefs.getBoolean("prefer_icon_" + pkg, defaultIcon);
+    }
+
+    public void setPreferAppIcon(String pkg, boolean preferIcon) {
+        prefs.edit().putBoolean("prefer_icon_" + pkg, preferIcon).apply();
+    }
+
     public void setUtilOrder(List<String> order) {
         prefs.edit().putString(KEY_UTIL_ORDER, TextUtils.join(",", order)).apply();
     }
