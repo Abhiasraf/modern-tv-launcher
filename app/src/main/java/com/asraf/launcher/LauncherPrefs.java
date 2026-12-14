@@ -2,6 +2,7 @@ package com.asraf.launcher;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.text.TextUtils;
 
 import java.util.ArrayList;
@@ -58,13 +59,52 @@ public class LauncherPrefs {
     public static final List<String> DEFAULT_HERO_IDS = Collections.unmodifiableList(
             Arrays.asList("smarttube", "yodesi", "asraftv"));
 
+    public static final List<String> ALT_TV_HERO_IDS = Collections.unmodifiableList(
+            Arrays.asList("smarttube", "farzietv", "brodystv", "primevideo"));
+
     public static final List<String> DEFAULT_UTIL_IDS = Collections.unmodifiableList(
             Arrays.asList("tapovision", "youtube", "surfshark", "mxplayer", "playstore"));
 
+    public static final List<String> ALT_TV_UTIL_IDS = Collections.unmodifiableList(
+            Arrays.asList("spotify", "netflix", "youtube", "einthusan", "aksports", "adguardvpn", "mxplayer", "playstore"));
+
+    private final Context appContext;
     private final SharedPreferences prefs;
 
     public LauncherPrefs(Context context) {
+        this.appContext = context.getApplicationContext();
         this.prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        initSmartDefaultsIfNeeded(appContext);
+    }
+
+    /**
+     * Runs once on a fresh TV (when no hero/util order is saved yet) so a single shared APK &
+     * GitHub OTA release automatically configures the right default apps per TV without ever
+     * overwriting another TV's saved layout on update.
+     */
+    private void initSmartDefaultsIfNeeded(Context context) {
+        if (prefs.contains(KEY_HERO_ORDER) || prefs.contains(KEY_UTIL_ORDER)) {
+            return;
+        }
+        PackageManager pm = context.getPackageManager();
+        boolean hasAsraf = isPackageInstalled(pm, "com.asraf.tv") || isPackageInstalled(pm, "com.ome.yodesi");
+        boolean hasFarzieOrBrody = isPackageInstalled(pm, "com.farzie.tv") || isPackageInstalled(pm, "tv.brodys.free");
+        if (!hasAsraf && hasFarzieOrBrody) {
+            prefs.edit()
+                    .putString(KEY_HERO_ORDER, TextUtils.join(",", ALT_TV_HERO_IDS))
+                    .putString(KEY_UTIL_ORDER, TextUtils.join(",", ALT_TV_UTIL_IDS))
+                    .putBoolean(KEY_HIDE_UNINSTALLED, true)
+                    .apply();
+        }
+    }
+
+    private static boolean isPackageInstalled(PackageManager pm, String pkg) {
+        try {
+            pm.getPackageInfo(pkg, 0);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     public static final int MIN_HERO_COUNT = 2;
@@ -106,9 +146,6 @@ public class LauncherPrefs {
             if (!trimmed.isEmpty() && !result.contains(trimmed)) {
                 result.add(trimmed);
             }
-        }
-        for (String d : DEFAULT_UTIL_IDS) {
-            if (!result.contains(d)) result.add(d);
         }
         return result;
     }
@@ -356,7 +393,8 @@ public class LauncherPrefs {
     }
 
     public void resetDefaults() {
-        prefs.edit().clear().apply();
+        prefs.edit().clear().commit();
+        initSmartDefaultsIfNeeded(appContext);
     }
 
     private List<String> readOrder(String key, List<String> defaults) {

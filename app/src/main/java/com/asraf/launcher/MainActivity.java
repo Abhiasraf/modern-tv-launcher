@@ -60,6 +60,14 @@ public class MainActivity extends Activity {
     private static final String PKG_SMARTTUBE_BETA = "org.smarttube.beta";
     private static final String PKG_YODESI = "com.ome.yodesi";
     private static final String PKG_ASRAFTV = "com.asraf.tv";
+    private static final String PKG_FARZIETV = "com.farzie.tv";
+    private static final String PKG_BRODYSTV = "tv.brodys.free";
+    private static final String PKG_PRIMEVIDEO = "com.amazon.amazonvideo.livingroom";
+    private static final String PKG_SPOTIFY = "com.spotify.tv.android";
+    private static final String PKG_NETFLIX = "com.netflix.ninja";
+    private static final String PKG_EINTHUSAN = "com.app.einthusan";
+    private static final String PKG_AKSPORTS = "app.aksports.live";
+    private static final String PKG_ADGUARD_VPN = "com.adguard.vpn";
     private static final String PKG_TAPOVISION = "com.tapovision.tv";
     private static final String PKG_YOUTUBE = "com.google.android.youtube.tv";
     private static final String PKG_SURFSHARK = "com.surfshark.vpnclient.android";
@@ -421,10 +429,33 @@ public class MainActivity extends Activity {
                 "AsrafTV", "CINEMA",
                 "Movies, live TV & series",
                 0xFF101938, 0xFF0A0D1C, 0xFF6C8CFF, 0xFF4F46E5));
+        heroCatalog.put("farzietv", new HeroSpec(
+                "farzietv",
+                new String[]{PKG_FARZIETV},
+                "Farzie TV", "LIVE TV",
+                "Movies, live TV & series",
+                0xFF0E2925, 0xFF071312, 0xFF34D399, 0xFF0F766E));
+        heroCatalog.put("brodystv", new HeroSpec(
+                "brodystv",
+                new String[]{PKG_BRODYSTV},
+                "Brody's TV", "STREAMING",
+                "Live channels & on-demand",
+                0xFF2B1C0E, 0xFF130D07, 0xFFFBBF24, 0xFFB45309));
+        heroCatalog.put("primevideo", new HeroSpec(
+                "primevideo",
+                new String[]{PKG_PRIMEVIDEO},
+                "Prime Video", "PRIME",
+                "Originals, movies & sports",
+                0xFF0E2238, 0xFF07101A, 0xFF38BDF8, 0xFF0284C7));
 
         utilCatalog.put("tapovision", new UtilitySpec("tapovision", new String[]{PKG_TAPOVISION}, "Tapo Vision", 0xFFA78BFA, 0xFF6D28D9));
+        utilCatalog.put("spotify", new UtilitySpec("spotify", new String[]{PKG_SPOTIFY}, "Spotify", 0xFF1DB954, 0xFF15803D));
+        utilCatalog.put("netflix", new UtilitySpec("netflix", new String[]{PKG_NETFLIX}, "Netflix", 0xFFE50914, 0xFF991B1B));
         utilCatalog.put("youtube", new UtilitySpec("youtube", new String[]{PKG_YOUTUBE}, "YouTube", 0xFFFF4D5E, 0xFFB91C1C));
+        utilCatalog.put("einthusan", new UtilitySpec("einthusan", new String[]{PKG_EINTHUSAN}, "Einthusan", 0xFFF59E0B, 0xFFB45309));
+        utilCatalog.put("aksports", new UtilitySpec("aksports", new String[]{PKG_AKSPORTS}, "AK Sports", 0xFF38BDF8, 0xFF0369A1));
         utilCatalog.put("surfshark", new UtilitySpec("surfshark", new String[]{PKG_SURFSHARK}, "Surfshark VPN", 0xFF2DD4BF, 0xFF0F766E));
+        utilCatalog.put("adguardvpn", new UtilitySpec("adguardvpn", new String[]{PKG_ADGUARD_VPN}, "AdGuard VPN", 0xFF34D399, 0xFF0F766E));
         utilCatalog.put("mxplayer", new UtilitySpec("mxplayer", new String[]{PKG_MXPLAYER_PRO, PKG_MXPLAYER}, "MX Player", 0xFF60A5FA, 0xFF1D4ED8));
         utilCatalog.put("playstore", new UtilitySpec("playstore", new String[]{PKG_PLAYSTORE}, "Play Store", 0xFF34D399, 0xFF047857));
     }
@@ -929,7 +960,15 @@ public class MainActivity extends Activity {
                 backdrop.animateTo(vpnActive ? 0xFF0F766E : 0xFF991B1B, 0.72f, 0.12f);
             }
         });
-        pill.setOnClickListener(v -> launchPackage(PKG_SURFSHARK, "Surfshark VPN"));
+        pill.setOnClickListener(v -> {
+            PackageManager pm = getPackageManager();
+            if (pm.getLeanbackLaunchIntentForPackage(PKG_SURFSHARK) != null
+                    || pm.getLaunchIntentForPackage(PKG_SURFSHARK) != null) {
+                launchPackage(PKG_SURFSHARK, "Surfshark VPN");
+            } else {
+                launchPackage(PKG_ADGUARD_VPN, "AdGuard VPN");
+            }
+        });
         return pill;
     }
 
