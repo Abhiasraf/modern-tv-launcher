@@ -443,7 +443,7 @@ public class MainActivity extends Activity {
                 new String[]{PKG_FARZIETV},
                 "Farzie TV", "LIVE TV",
                 "Movies, live TV & series",
-                0xFF0E2925, 0xFF071312, 0xFF34D399, 0xFF0F766E));
+                0xFF2B0B20, 0xFF100811, 0xFFF472B6, 0xFFDB2777));
         heroCatalog.put("brodystv", new HeroSpec(
                 "brodystv",
                 new String[]{PKG_BRODYSTV},
