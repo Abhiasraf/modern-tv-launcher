@@ -47,6 +47,22 @@
             </intent-filter>
         </activity>
 
+        <!-- Companion app screensaver entry point (triggered by Farzie TV / Asraf TV on 15-min idle) -->
+        <activity
+            android:name=".ScreensaverHostActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:noHistory="true"
+            android:screenOrientation="landscape"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+            <intent-filter>
+                <action android:name="com.asraf.launcher.action.SCREENSAVER" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <provider
             android:name=".ApkFileProvider"
             android:authorities="com.asraf.launcher.apkprovider"
