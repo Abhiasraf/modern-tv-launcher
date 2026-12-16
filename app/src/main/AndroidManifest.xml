@@ -36,7 +36,8 @@
         android:banner="@drawable/tv_banner"
         android:icon="@drawable/ic_launcher"
         android:label="Home"
-        android:theme="@style/LauncherTheme">
+        android:theme="@style/LauncherTheme"
+        android:usesCleartextTraffic="true">
 
         <activity
             android:name=".MainActivity"

@@ -6,8 +6,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Color;
-import android.media.AudioAttributes;
-import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -21,8 +19,19 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 
+import androidx.media3.common.C;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.PlaybackParameters;
+import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+
 /**
  * Pure fullscreen OLED-black AirPlay player hosted inside Modern TV Launcher.
+ * Supports both H.264/H.265 Screen Mirroring and live/VOD AirPlay Video (HLS / LL-HLS via Media3 ExoPlayer).
  * Automatically opens on AirPlay connect and finishes straight back to the launcher on disconnect.
  */
 public final class AirPlayPlayerActivity extends Activity implements SurfaceHolder.Callback {
@@ -45,10 +54,7 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
     private FrameLayout root;
     private SurfaceView surfaceView;
     private SurfaceHolder activeHolder;
-    private MediaPlayer mediaPlayer;
-    private boolean mediaPlayerPrepared = false;
-    private float pendingStartPosSec = 0f;
-    private String pendingVideoUrl = null;
+    private ExoPlayer exoPlayer;
     private int videoW = 1920;
     private int videoH = 1080;
 
@@ -56,12 +62,16 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
     private final Runnable playbackPollRunnable = new Runnable() {
         @Override
         public void run() {
-            if (mediaPlayer != null && mediaPlayerPrepared) {
+            if (exoPlayer != null) {
                 try {
-                    float pos = mediaPlayer.getCurrentPosition() / 1000f;
-                    float dur = Math.max(0f, mediaPlayer.getDuration() / 1000f);
-                    float rate = mediaPlayer.isPlaying() ? 1f : 0f;
-                    EmbeddedAirPlayService.updatePlaybackInfo(pos, dur, rate, true);
+                    long durMs = exoPlayer.getDuration();
+                    float pos = Math.max(0f, exoPlayer.getCurrentPosition() / 1000f);
+                    float dur = (durMs == C.TIME_UNSET || durMs < 0) ? 0f : (durMs / 1000f);
+                    int state = exoPlayer.getPlaybackState();
+                    boolean ready = (state == Player.STATE_READY);
+                    float rate = (ready && exoPlayer.getPlayWhenReady())
+                            ? exoPlayer.getPlaybackParameters().speed : 0f;
+                    EmbeddedAirPlayService.updatePlaybackInfo(pos, dur, rate, ready);
                 } catch (Exception ignored) {}
                 handler.postDelayed(this, 500);
             }
@@ -74,7 +84,7 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
             if (intent == null || intent.getAction() == null) return;
             switch (intent.getAction()) {
                 case ACTION_CLOSE:
-                    stopMediaPlayer();
+                    stopExoPlayer();
                     finish();
                     overridePendingTransition(0, 0);
                     break;
@@ -91,29 +101,30 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
                     String url = intent.getStringExtra(EXTRA_URL);
                     float startPos = intent.getFloatExtra(EXTRA_POSITION, 0f);
                     if (url != null) {
-                        startMediaPlayer(url, startPos);
+                        startExoPlayer(url, startPos);
                     }
                     break;
                 case ACTION_VIDEO_SCRUB:
                     float pos = intent.getFloatExtra(EXTRA_POSITION, 0f);
-                    if (mediaPlayer != null && mediaPlayerPrepared) {
-                        try { mediaPlayer.seekTo((int) (pos * 1000f)); } catch (Exception ignored) {}
+                    if (exoPlayer != null) {
+                        try { exoPlayer.seekTo((long) (pos * 1000f)); } catch (Exception ignored) {}
                     }
                     break;
                 case ACTION_VIDEO_RATE:
                     float rate = intent.getFloatExtra(EXTRA_RATE, 1f);
-                    if (mediaPlayer != null && mediaPlayerPrepared) {
+                    if (exoPlayer != null) {
                         try {
-                            if (rate <= 0.01f && mediaPlayer.isPlaying()) {
-                                mediaPlayer.pause();
-                            } else if (rate > 0.01f && !mediaPlayer.isPlaying()) {
-                                mediaPlayer.start();
+                            if (rate <= 0.01f) {
+                                exoPlayer.setPlayWhenReady(false);
+                            } else {
+                                exoPlayer.setPlaybackParameters(new PlaybackParameters(Math.max(0.1f, rate)));
+                                exoPlayer.setPlayWhenReady(true);
                             }
                         } catch (Exception ignored) {}
                     }
                     break;
                 case ACTION_VIDEO_STOP:
-                    stopMediaPlayer();
+                    stopExoPlayer();
                     break;
             }
         }
@@ -169,7 +180,7 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
         String url = intent.getStringExtra(EXTRA_URL);
         if (url != null && !url.isEmpty()) {
             float pos = intent.getFloatExtra(EXTRA_POSITION, 0f);
-            startMediaPlayer(url, pos);
+            startExoPlayer(url, pos);
         } else {
             int w = EmbeddedAirPlayService.getLastVideoWidth();
             int h = EmbeddedAirPlayService.getLastVideoHeight();
@@ -214,74 +225,85 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
         });
     }
 
-    private void startMediaPlayer(String url, float startPosSec) {
-        stopMediaPlayer();
+    private void startExoPlayer(String url, float startPosSec) {
+        stopExoPlayer();
         EmbeddedAirPlayService.clearMirrorSurface();
-        pendingVideoUrl = url;
-        pendingStartPosSec = startPosSec;
-        if (activeHolder == null || !activeHolder.getSurface().isValid()) {
-            return;
-        }
         try {
-            MediaPlayer mp = new MediaPlayer();
-            mp.setAudioAttributes(new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                    .build());
-            mp.setDisplay(activeHolder);
-            mp.setDataSource(url);
-            mp.setOnVideoSizeChangedListener((p, w, h) -> {
-                if (w > 0 && h > 0) {
-                    videoW = w;
-                    videoH = h;
-                    updateSurfaceLayout();
+            DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
+                    .setAllowCrossProtocolRedirects(true)
+                    .setConnectTimeoutMs(12_000)
+                    .setReadTimeoutMs(12_000)
+                    .setUserAgent("AppleCoreMedia/1.0.0.21G80 (Apple TV; U; CPU OS 17_6 like Mac OS X; en_us)");
+
+            ExoPlayer player = new ExoPlayer.Builder(this)
+                    .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory))
+                    .build();
+
+            player.addListener(new Player.Listener() {
+                @Override
+                public void onVideoSizeChanged(VideoSize size) {
+                    if (size.width > 0 && size.height > 0) {
+                        videoW = Math.round(size.width * size.pixelWidthHeightRatio);
+                        videoH = size.height;
+                        updateSurfaceLayout();
+                    }
+                }
+
+                @Override
+                public void onPlaybackStateChanged(int state) {
+                    if (state == Player.STATE_ENDED) {
+                        stopExoPlayer();
+                        EmbeddedAirPlayService.notifyVideoPlaybackEnded();
+                    }
+                }
+
+                @Override
+                public void onPlayerError(PlaybackException error) {
+                    Log.w(TAG, "ExoPlayer error: " + error.getErrorCodeName(), error);
+                    stopExoPlayer();
+                    EmbeddedAirPlayService.notifyVideoPlaybackEnded();
                 }
             });
-            mp.setOnPreparedListener(p -> {
-                mediaPlayerPrepared = true;
-                if (pendingStartPosSec > 0.5f) {
-                    try { p.seekTo((int) (pendingStartPosSec * 1000f)); } catch (Exception ignored) {}
-                }
-                p.start();
-                handler.removeCallbacks(playbackPollRunnable);
-                handler.post(playbackPollRunnable);
-            });
-            mp.setOnCompletionListener(p -> {
-                stopMediaPlayer();
-                EmbeddedAirPlayService.notifyVideoPlaybackEnded();
-            });
-            mp.setOnErrorListener((p, what, extra) -> {
-                Log.w(TAG, "MediaPlayer error: " + what + "/" + extra);
-                stopMediaPlayer();
-                EmbeddedAirPlayService.notifyVideoPlaybackEnded();
-                return true;
-            });
-            mediaPlayer = mp;
-            mp.prepareAsync();
-            pendingVideoUrl = null;
+
+            if (activeHolder != null && activeHolder.getSurface().isValid()) {
+                player.setVideoSurfaceView(surfaceView);
+            }
+
+            MediaItem item = MediaItem.fromUri(url);
+            if (startPosSec > 0.5f) {
+                player.setMediaItem(item, (long) (startPosSec * 1000f));
+            } else {
+                player.setMediaItem(item);
+            }
+            player.setPlayWhenReady(true);
+            player.prepare();
+            exoPlayer = player;
+
+            EmbeddedAirPlayService.updatePlaybackInfo(startPosSec, 0f, 0f, false);
+            handler.removeCallbacks(playbackPollRunnable);
+            handler.postDelayed(playbackPollRunnable, 500);
         } catch (Exception e) {
-            Log.e(TAG, "Failed to start AirPlay HLS/video playback", e);
-            stopMediaPlayer();
+            Log.e(TAG, "Failed to start ExoPlayer AirPlay playback", e);
+            stopExoPlayer();
+            EmbeddedAirPlayService.notifyVideoPlaybackEnded();
         }
     }
 
-    private void stopMediaPlayer() {
+    private void stopExoPlayer() {
         handler.removeCallbacks(playbackPollRunnable);
-        mediaPlayerPrepared = false;
-        pendingVideoUrl = null;
-        if (mediaPlayer != null) {
-            try { mediaPlayer.stop(); } catch (Exception ignored) {}
-            try { mediaPlayer.release(); } catch (Exception ignored) {}
-            mediaPlayer = null;
+        if (exoPlayer != null) {
+            try { exoPlayer.stop(); } catch (Exception ignored) {}
+            try { exoPlayer.release(); } catch (Exception ignored) {}
+            exoPlayer = null;
         }
     }
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         activeHolder = holder;
-        if (pendingVideoUrl != null) {
-            startMediaPlayer(pendingVideoUrl, pendingStartPosSec);
-        } else if (mediaPlayer == null) {
+        if (exoPlayer != null) {
+            exoPlayer.setVideoSurfaceView(surfaceView);
+        } else {
             EmbeddedAirPlayService.attachMirrorSurface(holder.getSurface());
         }
     }
@@ -289,7 +311,9 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         activeHolder = holder;
-        if (mediaPlayer == null) {
+        if (exoPlayer != null) {
+            exoPlayer.setVideoSurfaceView(surfaceView);
+        } else {
             EmbeddedAirPlayService.attachMirrorSurface(holder.getSurface());
         }
     }
@@ -299,23 +323,22 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
         if (activeHolder == holder) {
             activeHolder = null;
         }
+        if (exoPlayer != null) {
+            try { exoPlayer.clearVideoSurfaceView(surfaceView); } catch (Exception ignored) {}
+        }
         EmbeddedAirPlayService.detachMirrorSurface(holder.getSurface());
-        stopMediaPlayer();
     }
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
-            stopMediaPlayer();
+            stopExoPlayer();
             finish();
             overridePendingTransition(0, 0);
             return true;
         }
-        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE && mediaPlayer != null && mediaPlayerPrepared) {
-            try {
-                if (mediaPlayer.isPlaying()) mediaPlayer.pause();
-                else mediaPlayer.start();
-            } catch (Exception ignored) {}
+        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE && exoPlayer != null) {
+            try { exoPlayer.setPlayWhenReady(!exoPlayer.getPlayWhenReady()); } catch (Exception ignored) {}
             return true;
         }
         return super.onKeyDown(keyCode, event);
@@ -324,7 +347,7 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
     @Override
     protected void onDestroy() {
         try { unregisterReceiver(controlReceiver); } catch (Exception ignored) {}
-        stopMediaPlayer();
+        stopExoPlayer();
         if (activeHolder != null) {
             EmbeddedAirPlayService.detachMirrorSurface(activeHolder.getSurface());
             activeHolder = null;
