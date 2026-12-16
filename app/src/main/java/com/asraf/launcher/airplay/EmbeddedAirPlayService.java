@@ -63,13 +63,16 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
     private long nativeHandle = 0L;
     private boolean running = false;
     private volatile boolean videoPlaybackActive = false;
+    private volatile boolean mirroringActive = false;
+    private volatile boolean playerOpen = false;
     private volatile float clientVolumeDb = 0f;
     private PowerManager.WakeLock wakeLock;
     private WifiManager.MulticastLock multicastLock;
     private NsdManager nsdManager;
 
     private final Runnable closePlayerRunnable = () -> {
-        if (connectionCount.get() <= 0 && !videoPlaybackActive) {
+        if (!videoPlaybackActive && !mirroringActive) {
+            playerOpen = false;
             Intent close = new Intent(AirPlayPlayerActivity.ACTION_CLOSE);
             close.setPackage(getPackageName());
             sendBroadcast(close);
@@ -344,6 +347,8 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
     private synchronized void stopServer() {
         running = false;
         videoPlaybackActive = false;
+        mirroringActive = false;
+        playerOpen = false;
         connectionCount.set(0);
         mainHandler.removeCallbacks(closePlayerRunnable);
 
@@ -407,6 +412,7 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
 
     private void launchPlayer(String videoUrl, float startPos) {
         mainHandler.removeCallbacks(closePlayerRunnable);
+        playerOpen = true;
         mainHandler.post(() -> {
             Intent i = new Intent(this, AirPlayPlayerActivity.class);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -424,7 +430,7 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
 
     private void scheduleCloseIfIdle() {
         mainHandler.removeCallbacks(closePlayerRunnable);
-        mainHandler.postDelayed(closePlayerRunnable, 700L);
+        mainHandler.postDelayed(closePlayerRunnable, 400L);
     }
 
     @Override
@@ -438,6 +444,12 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
 
     @Override
     public void onVideoData(byte[] data, long ntpTimeNs, boolean isH265) {
+        if (!mirroringActive) {
+            mirroringActive = true;
+            if (!playerOpen) {
+                launchPlayer(null, 0f);
+            }
+        }
         videoDecoder.feedFrame(data, ntpTimeNs, isH265);
     }
 
@@ -490,7 +502,6 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
     public void onConnectionInit() {
         int c = connectionCount.incrementAndGet();
         Log.i(TAG, "AirPlay sender connected (" + c + ")");
-        launchPlayer(null, 0f);
     }
 
     @Override
@@ -498,6 +509,8 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
         int c = Math.max(0, connectionCount.decrementAndGet());
         Log.i(TAG, "AirPlay sender disconnected (" + c + ")");
         if (c == 0) {
+            mirroringActive = false;
+            videoPlaybackActive = false;
             videoDecoder.resetSession();
             scheduleCloseIfIdle();
         }
@@ -505,7 +518,9 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
 
     @Override
     public void onConnectionReset(int reason) {
+        mirroringActive = false;
         videoDecoder.resetSession();
+        scheduleCloseIfIdle();
     }
 
     @Override
@@ -525,8 +540,13 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
 
     @Override
     public void onMirrorRunning(boolean running) {
+        Log.i(TAG, "AirPlay mirroring running=" + running);
+        mirroringActive = running;
         if (running) {
             launchPlayer(null, 0f);
+        } else {
+            videoDecoder.resetSession();
+            scheduleCloseIfIdle();
         }
     }
 
