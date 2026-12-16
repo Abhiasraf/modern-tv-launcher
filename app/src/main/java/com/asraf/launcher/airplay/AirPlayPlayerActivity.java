@@ -25,11 +25,16 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
-import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.okhttp.OkHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
+
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.OkHttpClient;
 
 /**
  * Pure fullscreen OLED-black AirPlay player hosted inside Modern TV Launcher.
@@ -93,7 +98,7 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
                         bufferingSinceMs = 0L;
                     }
                 } catch (Exception ignored) {}
-                handler.postDelayed(this, 500);
+                handler.postDelayed(this, 250);
             }
         }
     };
@@ -132,6 +137,7 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
                     break;
                 case ACTION_VIDEO_RATE:
                     float rate = intent.getFloatExtra(EXTRA_RATE, 1f);
+                    Log.i(TAG, "ACTION_VIDEO_RATE=" + rate);
                     if (exoPlayer != null) {
                         try {
                             if (rate <= 0.01f) {
@@ -254,10 +260,16 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
         bufferingSinceMs = 0L;
         EmbeddedAirPlayService.clearMirrorSurface();
         try {
-            DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
-                    .setAllowCrossProtocolRedirects(true)
-                    .setConnectTimeoutMs(12_000)
-                    .setReadTimeoutMs(12_000)
+            // OkHttp HTTP/2 + connection pooling (required for Low-Latency HLS blocking playlist reloads)
+            OkHttpClient okClient = new OkHttpClient.Builder()
+                    .followRedirects(true)
+                    .followSslRedirects(true)
+                    .connectTimeout(12, TimeUnit.SECONDS)
+                    .readTimeout(15, TimeUnit.SECONDS)
+                    .retryOnConnectionFailure(true)
+                    .build();
+
+            OkHttpDataSource.Factory httpFactory = new OkHttpDataSource.Factory(okClient)
                     .setUserAgent("AppleCoreMedia/1.0.0.21G80 (Apple TV; U; CPU OS 17_6 like Mac OS X; en_us)");
 
             DefaultTrackSelector trackSelector = new DefaultTrackSelector(this);
@@ -269,10 +281,14 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
             DefaultBandwidthMeter bandwidthMeter = new DefaultBandwidthMeter.Builder(this)
                     .setInitialBitrateEstimate(25_000_000L)
                     .build();
+            DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
+                    .build();
 
             ExoPlayer player = new ExoPlayer.Builder(this)
                     .setTrackSelector(trackSelector)
                     .setBandwidthMeter(bandwidthMeter)
+                    .setLoadControl(loadControl)
                     .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory))
                     .build();
 
@@ -282,12 +298,14 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
                     if (size.width > 0 && size.height > 0) {
                         videoW = Math.round(size.width * size.pixelWidthHeightRatio);
                         videoH = size.height;
+                        Log.i(TAG, "VideoSize: " + videoW + "x" + videoH);
                         updateSurfaceLayout();
                     }
                 }
 
                 @Override
                 public void onPlaybackStateChanged(int state) {
+                    Log.i(TAG, "ExoPlayer state=" + state + " live=" + player.isCurrentMediaItemLive() + " pwr=" + player.getPlayWhenReady());
                     if (state == Player.STATE_ENDED) {
                         stopExoPlayer();
                         EmbeddedAirPlayService.notifyVideoPlaybackEnded();
@@ -324,7 +342,7 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
 
             EmbeddedAirPlayService.updatePlaybackInfo(startPosSec, 0f, 0f, false);
             handler.removeCallbacks(playbackPollRunnable);
-            handler.postDelayed(playbackPollRunnable, 500);
+            handler.postDelayed(playbackPollRunnable, 250);
         } catch (Exception e) {
             Log.e(TAG, "Failed to start ExoPlayer AirPlay playback", e);
             stopExoPlayer();
@@ -340,6 +358,7 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
             try { exoPlayer.stop(); } catch (Exception ignored) {}
             try { exoPlayer.release(); } catch (Exception ignored) {}
             exoPlayer = null;
+            EmbeddedAirPlayService.updatePlaybackInfo(0f, -1f, 0f, false);
         }
     }
 
