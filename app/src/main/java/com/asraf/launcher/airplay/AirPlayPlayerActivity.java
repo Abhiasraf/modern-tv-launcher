@@ -64,6 +64,7 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
     private ExoPlayer exoPlayer;
     private String activeVideoUrl;
     private long bufferingSinceMs = 0L;
+    private long playbackStartedAtMs = 0L;
     private int videoW = 1920;
     private int videoH = 1080;
 
@@ -141,7 +142,11 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
                     if (exoPlayer != null) {
                         try {
                             if (rate <= 0.01f) {
-                                exoPlayer.setPlayWhenReady(false);
+                                if (System.currentTimeMillis() - playbackStartedAtMs < 3500L) {
+                                    Log.i(TAG, "Ignoring initial iOS AirPlay handoff rate=0.0");
+                                } else {
+                                    exoPlayer.setPlayWhenReady(false);
+                                }
                             } else {
                                 exoPlayer.setPlaybackParameters(new PlaybackParameters(Math.max(0.1f, rate)));
                                 exoPlayer.setPlayWhenReady(true);
@@ -258,6 +263,7 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
         stopExoPlayer();
         activeVideoUrl = url;
         bufferingSinceMs = 0L;
+        playbackStartedAtMs = System.currentTimeMillis();
         EmbeddedAirPlayService.clearMirrorSurface();
         try {
             // OkHttp HTTP/2 + connection pooling (required for Low-Latency HLS blocking playlist reloads)
@@ -306,6 +312,9 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
                 @Override
                 public void onPlaybackStateChanged(int state) {
                     Log.i(TAG, "ExoPlayer state=" + state + " live=" + player.isCurrentMediaItemLive() + " pwr=" + player.getPlayWhenReady());
+                    if (state == Player.STATE_READY && playbackStartedAtMs == 0L) {
+                        playbackStartedAtMs = System.currentTimeMillis();
+                    }
                     if (state == Player.STATE_ENDED) {
                         stopExoPlayer();
                         EmbeddedAirPlayService.notifyVideoPlaybackEnded();
