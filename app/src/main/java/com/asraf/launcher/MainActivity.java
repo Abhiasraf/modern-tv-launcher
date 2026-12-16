@@ -410,6 +410,7 @@ public class MainActivity extends Activity {
 
         registerPackageReceiver();
         refreshWeatherAsync(false);
+        com.asraf.launcher.airplay.EmbeddedAirPlayService.ensureRunning(this);
 
         if (firstHeroCard != null) {
             firstHeroCard.post(() -> firstHeroCard.requestFocus());

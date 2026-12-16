@@ -11,6 +11,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -23,6 +24,8 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+
+import com.asraf.launcher.airplay.EmbeddedAirPlayService;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -54,6 +57,7 @@ public class LauncherSettingsDialog extends Dialog {
     private LinearLayout heroOrderContainer;
     private LinearLayout utilOrderContainer;
     private TextView cityValueView;
+    private TextView tvNameValueView;
 
     public LauncherSettingsDialog(Context context, LauncherPrefs prefs,
                                   Map<String, String> heroLabels,
@@ -179,7 +183,32 @@ public class LauncherSettingsDialog extends Dialog {
                     valueView.setText(holdHomeLabel(next));
                 }));
 
-        // --- Section 5: Screensaver & Sleep ---
+        // --- Section 5: AirPlay & Cast ---
+        body.addView(buildSectionTitle("AIRPLAY & CAST"));
+        body.addView(buildTvNameRow());
+        body.addView(buildToggleRow("Built-in AirPlay Receiver", "Always-hidden AirPlay 2 receiver (auto-returns to Home on disconnect)",
+                prefs.isAirPlayEnabled(), checked -> {
+                    prefs.setAirPlayEnabled(checked);
+                    if (checked) {
+                        EmbeddedAirPlayService.ensureRunning(getContext());
+                    } else {
+                        EmbeddedAirPlayService.stop(getContext());
+                    }
+                }));
+        body.addView(buildChoiceRow("Google Cast (Built-in)", "Managed by Chromecast / Android TV OS in the background",
+                "System", v -> {
+                    try {
+                        getContext().startActivity(new Intent(Settings.ACTION_CAST_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    } catch (Exception ignored) {
+                        try {
+                            getContext().startActivity(new Intent(Settings.ACTION_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                        } catch (Exception ignored2) {}
+                    }
+                }));
+
+        // --- Section 6: Screensaver & Sleep ---
         body.addView(buildSectionTitle("SCREENSAVER & SLEEP"));
         body.addView(buildChoiceRow("Auto-Start Ambient After", "Start Ambient screensaver after inactivity on Home",
                 idleMinutesLabel(prefs.getIdleScreensaverMinutes()), valueView -> {
@@ -546,6 +575,64 @@ public class LauncherSettingsDialog extends Dialog {
                         prefs.setUtilOrder(order);
                         listener.onLayoutPrefsChanged();
                         rebuildUtilOrderList(pkg);
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private View buildTvNameRow() {
+        LinearLayout row = buildRowContainer();
+
+        LinearLayout textCol = new LinearLayout(getContext());
+        textCol.setOrientation(LinearLayout.VERTICAL);
+
+        TextView title = new TextView(getContext());
+        title.setText("TV / AirPlay Name");
+        title.setTextColor(0xFFF8FAFC);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        title.setTypeface(TF_MEDIUM);
+        textCol.addView(title);
+
+        tvNameValueView = new TextView(getContext());
+        tvNameValueView.setText(prefs.getTvName() + "  ·  Preserved across updates");
+        tvNameValueView.setTextColor(0x88CBD5E1);
+        tvNameValueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tvNameValueView.setTypeface(TF_REGULAR);
+        textCol.addView(tvNameValueView);
+
+        row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        View renameBtn = buildSmallChip("Rename", true, this::promptTvName);
+        row.addView(renameBtn);
+
+        row.setLayoutParams(rowMarginLp());
+        return row;
+    }
+
+    private void promptTvName() {
+        EditText input = new EditText(getContext());
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        input.setHint(LauncherPrefs.DEFAULT_TV_NAME);
+        input.setText(prefs.getTvName());
+        input.setSelection(input.getText().length());
+
+        new AlertDialog.Builder(getContext())
+                .setTitle("TV / AirPlay Name")
+                .setMessage("Displayed on iPhone/Mac AirPlay (saved per TV across updates):")
+                .setView(input)
+                .setPositiveButton("Save", (d, w) -> {
+                    String name = input.getText().toString().trim();
+                    if (name.isEmpty()) name = LauncherPrefs.DEFAULT_TV_NAME;
+                    prefs.setTvName(name);
+                    if (tvNameValueView != null) {
+                        tvNameValueView.setText(name + "  ·  Preserved across updates");
+                    }
+                    try {
+                        Settings.Global.putString(getContext().getContentResolver(), Settings.Global.DEVICE_NAME, name);
+                    } catch (Throwable ignored) {}
+                    if (prefs.isAirPlayEnabled()) {
+                        EmbeddedAirPlayService.restart(getContext());
                     }
                 })
                 .setNegativeButton("Cancel", null)

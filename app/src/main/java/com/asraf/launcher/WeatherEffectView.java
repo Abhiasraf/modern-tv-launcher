@@ -3,6 +3,7 @@ package com.asraf.launcher;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ComposeShader;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -38,9 +39,10 @@ public class WeatherEffectView extends View {
     private static final int CLOUD_COUNT = 5;
     private static final long FRAME_DELAY_MS = 33L; // ~30 fps
 
-    private static final float[] RAY_OFFSETS = new float[]{-0.42f, -0.22f, -0.04f, 0.15f, 0.34f};
-    private static final float[] RAY_SPREADS = new float[]{0.085f, 0.070f, 0.105f, 0.075f, 0.090f};
-    private static final float[] RAY_ALPHAS = new float[]{0.075f, 0.062f, 0.100f, 0.062f, 0.075f};
+    // Organic breathing sunlight bloom offsets (normalized X/Y drift & radius scale)
+    private static final float[] BLOOM_DX = new float[]{0.0f, 0.14f, -0.10f};
+    private static final float[] BLOOM_DY = new float[]{0.0f, 0.18f, 0.12f};
+    private static final float[] BLOOM_SCALE = new float[]{0.64f, 0.44f, 0.36f};
 
     // Multi-lobe cloud definitions: {dx, dy, radiusScale}
     private static final float[][][] CLOUD_LOBES = new float[][][]{
@@ -313,72 +315,94 @@ public class WeatherEffectView extends View {
 
     private void drawDynamicSun(Canvas canvas, int w, int h, float hour) {
         float dayT = Math.max(0f, Math.min(1f, (hour - 6.0f) / 13.5f));
-        float sunX = w * (0.08f + dayT * 0.84f);
         float arc = (float) Math.sin(dayT * Math.PI);
-        float sunY = h * (0.24f - arc * 0.28f);
         float maxD = Math.max(w, h);
-        float pulse = 1.0f + 0.04f * (float) Math.sin(elapsedSec * 0.65f);
 
-        float goldenFactor = Math.max(0f, 1f - arc * 1.45f);
-        int rC = 254;
-        int gC = Math.round(244 - goldenFactor * 52);
-        int bC = Math.round(206 - goldenFactor * 96);
+        // Anchor the warm sunlight gently off the side corner (left in morning, right in afternoon)
+        // instead of dropping straight down from the top bar
+        float anchorX = w * (-0.06f + dayT * 1.12f);
+        float anchorY = h * (0.28f - arc * 0.16f);
 
-        // 1. Warm atmospheric sun bloom (subtle)
-        fillPaint.setShader(new RadialGradient(
-                sunX, sunY, maxD * 0.50f * pulse,
+        // Warm champagne-gold at midday, richer amber-peach near sunrise/sunset
+        float golden = Math.max(0f, 1f - arc * 1.35f);
+        int rCore = 255;
+        int gCore = Math.round(234 - golden * 44);
+        int bCore = Math.round(182 - golden * 78);
+        int rPeach = 251;
+        int gPeach = Math.round(176 - golden * 34);
+        int bPeach = Math.round(112 - golden * 42);
+        int rRose = 244;
+        int gRose = Math.round(140 - golden * 20);
+        int bRose = Math.round(128 - golden * 30);
+
+        // 1. Overlapping organic breathing sunlight washes (zero lines, zero harsh edges)
+        for (int i = 0; i < BLOOM_DX.length; i++) {
+            float driftX = (float) Math.sin(elapsedSec * (0.22f + i * 0.07f) + i * 2.1f) * w * 0.03f;
+            float driftY = (float) Math.cos(elapsedSec * (0.18f + i * 0.06f) + i * 1.7f) * h * 0.025f;
+            float breathe = 0.92f + 0.08f * (float) Math.sin(elapsedSec * (0.38f + i * 0.11f) + i * 1.3f);
+
+            float cx = anchorX + BLOOM_DX[i] * w + driftX;
+            float cy = anchorY + BLOOM_DY[i] * h + driftY;
+            float radius = maxD * BLOOM_SCALE[i] * breathe;
+
+            int c0, c1, c2;
+            if (i == 0) {
+                c0 = Color.argb(56, rCore, gCore, bCore);
+                c1 = Color.argb(26, rPeach, gPeach, bPeach);
+                c2 = Color.argb(8, rRose, gRose, bRose);
+            } else if (i == 1) {
+                c0 = Color.argb(38, rPeach, gPeach, bPeach);
+                c1 = Color.argb(16, rRose, gRose, bRose);
+                c2 = Color.argb(4, rRose, gRose, bRose);
+            } else {
+                c0 = Color.argb(42, 255, 246, 220);
+                c1 = Color.argb(18, rCore, gCore, bCore);
+                c2 = Color.argb(4, rPeach, gPeach, bPeach);
+            }
+
+            rayPaint.setShader(new RadialGradient(
+                    cx, cy, radius,
+                    new int[]{c0, c1, c2, 0x00F59E0B},
+                    new float[]{0f, 0.36f, 0.70f, 1f},
+                    Shader.TileMode.CLAMP));
+            canvas.drawRect(0, 0, w, h, rayPaint);
+        }
+
+        // 2. Subtle counter-balance warm horizon glow on the opposite lower edge
+        float oppX = w - anchorX;
+        float oppPulse = 0.88f + 0.12f * (float) Math.sin(elapsedSec * 0.30f + 1.1f);
+        rayPaint.setShader(new RadialGradient(
+                oppX, h * 0.96f, maxD * 0.42f * oppPulse,
                 new int[]{
-                        Color.argb(54, rC, gC, bC),
-                        Color.argb(24, rC, Math.round(gC * 0.92f), Math.round(bC * 0.72f)),
-                        Color.argb(6, 245, 158, 11),
+                        Color.argb(24, rPeach, gPeach, bPeach),
+                        Color.argb(10, rRose, gRose, bRose),
                         0x00F59E0B
                 },
-                new float[]{0f, 0.28f, 0.65f, 1f},
+                new float[]{0f, 0.48f, 1f},
                 Shader.TileMode.CLAMP));
-        canvas.drawRect(0, 0, w, h, fillPaint);
-        fillPaint.setShader(null);
-
-        // 2. Feathered conical crepuscular god-rays aimed downward toward center forest
-        float baseAngle = (float) Math.atan2(h * 0.78f - sunY, w * 0.50f - sunX);
-        for (int s = 0; s < RAY_OFFSETS.length; s++) {
-            float sway = (float) Math.sin(elapsedSec * 0.32f + s * 1.3f) * 0.020f;
-            float breathe = 0.78f + 0.22f * (float) Math.sin(elapsedSec * 0.52f + s * 1.7f);
-            float a = baseAngle + RAY_OFFSETS[s] + sway;
-            float len = maxD * (0.82f + (s % 2) * 0.12f);
-            float gx = sunX + (float) Math.cos(a) * len;
-            float gy = sunY + (float) Math.sin(a) * len;
-
-            for (int k = 0; k < 3; k++) {
-                float sp = RAY_SPREADS[s] * (1.0f - k * 0.28f);
-                float al = RAY_ALPHAS[s] * breathe * (k == 0 ? 0.32f : (k == 1 ? 0.42f : 0.48f));
-                int a0 = Math.min(255, Math.round(al * 255f));
-                int a1 = Math.min(255, Math.round(al * 0.46f * 255f));
-                rayPaint.setShader(new LinearGradient(
-                        sunX, sunY, gx, gy,
-                        new int[]{
-                                Color.argb(a0, rC, gC, bC),
-                                Color.argb(a1, rC, Math.round(gC * 0.94f), Math.round(bC * 0.78f)),
-                                0x00FDE047
-                        },
-                        new float[]{0f, 0.48f, 1f},
-                        Shader.TileMode.CLAMP));
-
-                wedgePath.reset();
-                wedgePath.moveTo(sunX, sunY);
-                wedgePath.lineTo(sunX + (float) Math.cos(a - sp) * len, sunY + (float) Math.sin(a - sp) * len);
-                wedgePath.lineTo(sunX + (float) Math.cos(a + sp) * len, sunY + (float) Math.sin(a + sp) * len);
-                wedgePath.close();
-                canvas.drawPath(wedgePath, rayPaint);
-            }
-        }
+        canvas.drawRect(0, 0, w, h, rayPaint);
         rayPaint.setShader(null);
 
-        // 3. Sunlit floating golden dust motes
-        for (int i = 0; i < 20; i++) {
-            float tw = 0.45f + 0.55f * (float) Math.sin(elapsedSec * 1.1f + pPhase[i]);
-            fillPaint.setColor(Color.argb(Math.round(40 * tw), rC, gC, bC));
-            canvas.drawCircle(px[i] * w, py[i] * h, 1.1f + pSize[i] * 0.9f, fillPaint);
+        // 3. Delicate warm sunlit bokeh orbs drifting gently in the atmosphere
+        for (int i = 0; i < 14; i++) {
+            float mx = px[i] * w;
+            float my = (0.14f + py[i] * 0.72f) * h;
+            float tw = 0.25f + 0.75f * (float) Math.sin(elapsedSec * (0.60f + (i % 4) * 0.14f) + pPhase[i]);
+            float r = (i < 4) ? (7f + pSize[i] * 5f) : (1.8f + pSize[i] * 1.8f);
+            int aOuter = Math.round(((i < 4) ? 10 : 14) * tw);
+            int aInner = Math.round(((i < 4) ? 16 : 26) * tw);
+            fillPaint.setShader(new RadialGradient(
+                    mx, my, r * 2.0f,
+                    new int[]{
+                            Color.argb(aInner, 255, 246, 220),
+                            Color.argb(aOuter, rCore, gCore, bCore),
+                            0x00FDE68A
+                    },
+                    new float[]{0f, 0.42f, 1f},
+                    Shader.TileMode.CLAMP));
+            canvas.drawCircle(mx, my, r * 2.0f, fillPaint);
         }
+        fillPaint.setShader(null);
     }
 
     private void drawNightSky(Canvas canvas, int w, int h, float hour, boolean showMoon) {

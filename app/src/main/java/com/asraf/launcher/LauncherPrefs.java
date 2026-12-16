@@ -40,6 +40,11 @@ public class LauncherPrefs {
     private static final String KEY_SYLVA_3D = "sylva_3d_backdrop";
     private static final String KEY_IDLE_SCREENSAVER_MINS = "idle_screensaver_mins"; // default 5, 0=off
     private static final String KEY_SCREENSAVER_DURATION_MINS = "screensaver_duration_mins"; // default 60, 0=always on
+    private static final String KEY_TV_NAME = "tv_name";
+    private static final String KEY_AIRPLAY_ENABLED = "airplay_enabled";
+    private static final String KEY_AIRPLAY_MAC = "airplay_mac";
+
+    public static final String DEFAULT_TV_NAME = "Modern TV";
 
     public static final int HOLD_HOME_ANDROID_SETTINGS = 0;
     public static final int HOLD_HOME_LAUNCHER_SETTINGS = 1;
@@ -406,8 +411,47 @@ public class LauncherPrefs {
         prefs.edit().putInt(KEY_SCREENSAVER_DURATION_MINS, minutes).apply();
     }
 
+    public String getTvName() {
+        String name = prefs.getString(KEY_TV_NAME, null);
+        if (TextUtils.isEmpty(name) || name.trim().isEmpty()) {
+            return DEFAULT_TV_NAME;
+        }
+        return name.trim();
+    }
+
+    public void setTvName(String name) {
+        String v = name == null ? "" : name.trim();
+        if (v.isEmpty()) {
+            prefs.edit().remove(KEY_TV_NAME).apply();
+        } else {
+            prefs.edit().putString(KEY_TV_NAME, v).apply();
+        }
+    }
+
+    public boolean isAirPlayEnabled() {
+        return prefs.getBoolean(KEY_AIRPLAY_ENABLED, true);
+    }
+
+    public void setAirPlayEnabled(boolean enabled) {
+        prefs.edit().putBoolean(KEY_AIRPLAY_ENABLED, enabled).apply();
+    }
+
+    public String getAirPlayMac() {
+        return prefs.getString(KEY_AIRPLAY_MAC, null);
+    }
+
+    public void setAirPlayMac(String mac) {
+        prefs.edit().putString(KEY_AIRPLAY_MAC, mac).apply();
+    }
+
     public void resetDefaults() {
+        String savedTvName = prefs.getString(KEY_TV_NAME, null);
+        String savedMac = prefs.getString(KEY_AIRPLAY_MAC, null);
         prefs.edit().clear().commit();
+        SharedPreferences.Editor ed = prefs.edit();
+        if (!TextUtils.isEmpty(savedTvName)) ed.putString(KEY_TV_NAME, savedTvName);
+        if (!TextUtils.isEmpty(savedMac)) ed.putString(KEY_AIRPLAY_MAC, savedMac);
+        ed.apply();
         initSmartDefaultsIfNeeded(appContext);
     }
 
