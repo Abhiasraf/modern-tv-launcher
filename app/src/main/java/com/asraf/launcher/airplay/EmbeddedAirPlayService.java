@@ -535,11 +535,6 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
         Log.i(TAG, "AirPlay video play: " + location);
         videoPlaybackActive = true;
         launchPlayer(location, startPositionSeconds);
-        Intent i = new Intent(AirPlayPlayerActivity.ACTION_VIDEO_PLAY);
-        i.setPackage(getPackageName());
-        i.putExtra(AirPlayPlayerActivity.EXTRA_URL, location);
-        i.putExtra(AirPlayPlayerActivity.EXTRA_POSITION, startPositionSeconds);
-        sendBroadcast(i);
     }
 
     @Override

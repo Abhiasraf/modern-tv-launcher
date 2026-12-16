@@ -28,6 +28,8 @@ import androidx.media3.common.VideoSize;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
 
 /**
  * Pure fullscreen OLED-black AirPlay player hosted inside Modern TV Launcher.
@@ -55,6 +57,8 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
     private SurfaceView surfaceView;
     private SurfaceHolder activeHolder;
     private ExoPlayer exoPlayer;
+    private String activeVideoUrl;
+    private long bufferingSinceMs = 0L;
     private int videoW = 1920;
     private int videoH = 1080;
 
@@ -64,14 +68,30 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
         public void run() {
             if (exoPlayer != null) {
                 try {
+                    boolean isLive = exoPlayer.isCurrentMediaItemLive();
                     long durMs = exoPlayer.getDuration();
                     float pos = Math.max(0f, exoPlayer.getCurrentPosition() / 1000f);
-                    float dur = (durMs == C.TIME_UNSET || durMs < 0) ? 0f : (durMs / 1000f);
+                    float dur = (isLive || durMs == C.TIME_UNSET || durMs < 0) ? 0f : (durMs / 1000f);
                     int state = exoPlayer.getPlaybackState();
                     boolean ready = (state == Player.STATE_READY);
                     float rate = (ready && exoPlayer.getPlayWhenReady())
                             ? exoPlayer.getPlaybackParameters().speed : 0f;
                     EmbeddedAirPlayService.updatePlaybackInfo(pos, dur, rate, ready);
+
+                    // Auto-recover if a live LL-HLS stream stalls buffering for > 6 seconds
+                    if (isLive && state == Player.STATE_BUFFERING && exoPlayer.getPlayWhenReady()) {
+                        long now = System.currentTimeMillis();
+                        if (bufferingSinceMs == 0L) {
+                            bufferingSinceMs = now;
+                        } else if (now - bufferingSinceMs > 6000L) {
+                            Log.w(TAG, "Live HLS stalled buffering >6s, snapping to live edge");
+                            bufferingSinceMs = 0L;
+                            exoPlayer.seekToDefaultPosition();
+                            exoPlayer.prepare();
+                        }
+                    } else {
+                        bufferingSinceMs = 0L;
+                    }
                 } catch (Exception ignored) {}
                 handler.postDelayed(this, 500);
             }
@@ -106,7 +126,7 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
                     break;
                 case ACTION_VIDEO_SCRUB:
                     float pos = intent.getFloatExtra(EXTRA_POSITION, 0f);
-                    if (exoPlayer != null) {
+                    if (exoPlayer != null && !exoPlayer.isCurrentMediaItemLive()) {
                         try { exoPlayer.seekTo((long) (pos * 1000f)); } catch (Exception ignored) {}
                     }
                     break;
@@ -226,7 +246,12 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
     }
 
     private void startExoPlayer(String url, float startPosSec) {
+        if (url != null && url.equals(activeVideoUrl) && exoPlayer != null) {
+            return;
+        }
         stopExoPlayer();
+        activeVideoUrl = url;
+        bufferingSinceMs = 0L;
         EmbeddedAirPlayService.clearMirrorSurface();
         try {
             DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
@@ -235,7 +260,19 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
                     .setReadTimeoutMs(12_000)
                     .setUserAgent("AppleCoreMedia/1.0.0.21G80 (Apple TV; U; CPU OS 17_6 like Mac OS X; en_us)");
 
+            DefaultTrackSelector trackSelector = new DefaultTrackSelector(this);
+            trackSelector.setParameters(
+                    trackSelector.buildUponParameters()
+                            .setMaxVideoSize(1920, 1080)
+                            .setForceHighestSupportedBitrate(true)
+            );
+            DefaultBandwidthMeter bandwidthMeter = new DefaultBandwidthMeter.Builder(this)
+                    .setInitialBitrateEstimate(25_000_000L)
+                    .build();
+
             ExoPlayer player = new ExoPlayer.Builder(this)
+                    .setTrackSelector(trackSelector)
+                    .setBandwidthMeter(bandwidthMeter)
                     .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory))
                     .build();
 
@@ -260,6 +297,12 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
                 @Override
                 public void onPlayerError(PlaybackException error) {
                     Log.w(TAG, "ExoPlayer error: " + error.getErrorCodeName(), error);
+                    if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && exoPlayer != null) {
+                        Log.i(TAG, "Recovering from BehindLiveWindowException");
+                        exoPlayer.seekToDefaultPosition();
+                        exoPlayer.prepare();
+                        return;
+                    }
                     stopExoPlayer();
                     EmbeddedAirPlayService.notifyVideoPlaybackEnded();
                 }
@@ -270,7 +313,7 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
             }
 
             MediaItem item = MediaItem.fromUri(url);
-            if (startPosSec > 0.5f) {
+            if (startPosSec > 1.0f && !url.contains("llhls") && !url.contains("live")) {
                 player.setMediaItem(item, (long) (startPosSec * 1000f));
             } else {
                 player.setMediaItem(item);
@@ -291,6 +334,8 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
 
     private void stopExoPlayer() {
         handler.removeCallbacks(playbackPollRunnable);
+        activeVideoUrl = null;
+        bufferingSinceMs = 0L;
         if (exoPlayer != null) {
             try { exoPlayer.stop(); } catch (Exception ignored) {}
             try { exoPlayer.release(); } catch (Exception ignored) {}
