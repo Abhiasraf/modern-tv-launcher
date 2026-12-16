@@ -6,18 +6,24 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
@@ -32,18 +38,21 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
 
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.OkHttpClient;
 
 /**
  * Pure fullscreen OLED-black AirPlay player hosted inside Modern TV Launcher.
- * Supports both H.264/H.265 Screen Mirroring and live/VOD AirPlay Video (HLS / LL-HLS via Media3 ExoPlayer).
- * Automatically opens on AirPlay connect and finishes straight back to the launcher on disconnect.
+ * Supports both H.264/H.265 Screen Mirroring and live/VOD AirPlay Video (HLS / LL-HLS via Media3 ExoPlayer),
+ * with an auto-hiding frosted-glass HUD and Chromecast remote controls (Play/Pause, ±10s seek, Live Edge).
  */
 public final class AirPlayPlayerActivity extends Activity implements SurfaceHolder.Callback {
 
     private static final String TAG = "AirPlayPlayer";
+    private static final long HUD_HIDE_DELAY_MS = 3500L;
+    private static final long SEEK_STEP_MS = 10_000L;
 
     public static final String ACTION_CLOSE = "com.asraf.launcher.airplay.CLOSE";
     public static final String ACTION_VIDEO_SIZE = "com.asraf.launcher.airplay.VIDEO_SIZE";
@@ -68,7 +77,29 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
     private int videoW = 1920;
     private int videoH = 1080;
 
+    // Auto-hiding frosted-glass HUD
+    private LinearLayout hudContainer;
+    private TextView hudStateView;
+    private TextView hudBadgeView;
+    private TextView hudTimeView;
+    private View progressTrack;
+    private View progressFill;
+    private TextView hudHintView;
+    private String transientActionLabel = null;
+    private long transientActionUntilMs = 0L;
+
     private final Handler handler = new Handler(Looper.getMainLooper());
+
+    private final Runnable hideHudRunnable = () -> {
+        if (hudContainer != null) {
+            hudContainer.animate()
+                    .alpha(0f)
+                    .setDuration(260)
+                    .withEndAction(() -> hudContainer.setVisibility(View.GONE))
+                    .start();
+        }
+    };
+
     private final Runnable playbackPollRunnable = new Runnable() {
         @Override
         public void run() {
@@ -83,6 +114,10 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
                     float rate = (ready && exoPlayer.getPlayWhenReady())
                             ? exoPlayer.getPlaybackParameters().speed : 0f;
                     EmbeddedAirPlayService.updatePlaybackInfo(pos, dur, rate, ready);
+
+                    if (hudContainer != null && hudContainer.getVisibility() == View.VISIBLE) {
+                        updateHudContent();
+                    }
 
                     // Auto-recover if a live LL-HLS stream stalls buffering for > 6 seconds
                     if (isLive && state == Player.STATE_BUFFERING && exoPlayer.getPlayWhenReady()) {
@@ -146,10 +181,12 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
                                     Log.i(TAG, "Ignoring initial iOS AirPlay handoff rate=0.0");
                                 } else {
                                     exoPlayer.setPlayWhenReady(false);
+                                    showHud(null);
                                 }
                             } else {
                                 exoPlayer.setPlaybackParameters(new PlaybackParameters(Math.max(0.1f, rate)));
                                 exoPlayer.setPlayWhenReady(true);
+                                showHud(null);
                             }
                         } catch (Exception ignored) {}
                     }
@@ -181,6 +218,8 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
                 Gravity.CENTER
         );
         root.addView(surfaceView, lp);
+
+        buildHudOverlay();
         setContentView(root);
 
         IntentFilter filter = new IntentFilter();
@@ -197,6 +236,200 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
         }
 
         handleIntent(getIntent());
+    }
+
+    private void buildHudOverlay() {
+        Typeface tfMed = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+        Typeface tfReg = Typeface.create("sans-serif", Typeface.NORMAL);
+
+        hudContainer = new LinearLayout(this);
+        hudContainer.setOrientation(LinearLayout.VERTICAL);
+        hudContainer.setPadding(dp(26), dp(18), dp(26), dp(16));
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xD60B0D14);
+        bg.setCornerRadius(dp(18));
+        bg.setStroke(dp(1), 0x33FFFFFF);
+        hudContainer.setBackground(bg);
+
+        // Top row: State + Live/Quality badge + Time
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        hudStateView = new TextView(this);
+        hudStateView.setTextColor(0xFFF8FAFC);
+        hudStateView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        hudStateView.setTypeface(tfMed);
+        topRow.addView(hudStateView);
+
+        hudBadgeView = new TextView(this);
+        hudBadgeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        hudBadgeView.setTypeface(tfMed);
+        hudBadgeView.setPadding(dp(9), dp(3), dp(9), dp(3));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        badgeLp.leftMargin = dp(12);
+        topRow.addView(hudBadgeView, badgeLp);
+
+        View spacer = new View(this);
+        topRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        hudTimeView = new TextView(this);
+        hudTimeView.setTextColor(0xCCCBD5E1);
+        hudTimeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        hudTimeView.setTypeface(tfReg);
+        topRow.addView(hudTimeView);
+
+        hudContainer.addView(topRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Progress bar (shown for VOD, hidden for Live / Mirroring)
+        FrameLayout barHolder = new FrameLayout(this);
+        progressTrack = new View(this);
+        GradientDrawable trackBg = new GradientDrawable();
+        trackBg.setColor(0x33FFFFFF);
+        trackBg.setCornerRadius(dp(3));
+        progressTrack.setBackground(trackBg);
+        barHolder.addView(progressTrack, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, dp(5), Gravity.CENTER_VERTICAL));
+
+        progressFill = new View(this);
+        GradientDrawable fillBg = new GradientDrawable();
+        fillBg.setColor(0xFFF8FAFC);
+        fillBg.setCornerRadius(dp(3));
+        progressFill.setBackground(fillBg);
+        barHolder.addView(progressFill, new FrameLayout.LayoutParams(
+                0, dp(5), Gravity.START | Gravity.CENTER_VERTICAL));
+
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(12));
+        barLp.topMargin = dp(10);
+        hudContainer.addView(barHolder, barLp);
+
+        // Subtle bottom remote hint
+        hudHintView = new TextView(this);
+        hudHintView.setTextColor(0x80CBD5E1);
+        hudHintView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        hudHintView.setTypeface(tfReg);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.topMargin = dp(6);
+        hudContainer.addView(hudHintView, hintLp);
+
+        FrameLayout.LayoutParams hudLp = new FrameLayout.LayoutParams(
+                dp(620), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        hudLp.bottomMargin = dp(42);
+        hudContainer.setAlpha(0f);
+        hudContainer.setVisibility(View.GONE);
+        root.addView(hudContainer, hudLp);
+    }
+
+    private void showHud(String actionToast) {
+        if (actionToast != null) {
+            transientActionLabel = actionToast;
+            transientActionUntilMs = System.currentTimeMillis() + 1400L;
+        }
+        updateHudContent();
+        handler.removeCallbacks(hideHudRunnable);
+        hudContainer.animate().cancel();
+        if (hudContainer.getVisibility() != View.VISIBLE) {
+            hudContainer.setAlpha(0f);
+            hudContainer.setVisibility(View.VISIBLE);
+        }
+        hudContainer.animate().alpha(1f).setDuration(160).start();
+        handler.postDelayed(hideHudRunnable, HUD_HIDE_DELAY_MS);
+    }
+
+    private void updateHudContent() {
+        if (hudContainer == null) return;
+        boolean showToast = transientActionLabel != null && System.currentTimeMillis() < transientActionUntilMs;
+        String resBadge = formatResolutionBadge(videoH);
+
+        if (exoPlayer != null) {
+            boolean isLive = exoPlayer.isCurrentMediaItemLive();
+            int state = exoPlayer.getPlaybackState();
+            boolean playing = exoPlayer.getPlayWhenReady() && state != Player.STATE_ENDED;
+
+            if (showToast) {
+                hudStateView.setText(transientActionLabel);
+            } else if (state == Player.STATE_BUFFERING) {
+                hudStateView.setText("Buffering…");
+            } else {
+                hudStateView.setText(playing ? "▶  Playing" : "⏸  Paused");
+            }
+
+            if (isLive) {
+                GradientDrawable liveBg = new GradientDrawable();
+                liveBg.setColor(0x38F43F5E);
+                liveBg.setCornerRadius(dp(6));
+                hudBadgeView.setBackground(liveBg);
+                hudBadgeView.setTextColor(0xFFFDA4AF);
+                hudBadgeView.setText("● LIVE" + (resBadge.isEmpty() ? "" : "  ·  " + resBadge));
+                hudTimeView.setText("AirPlay");
+                ((View) progressTrack.getParent()).setVisibility(View.GONE);
+                hudHintView.setText("OK Play/Pause  ·  ▶ Live Edge  ·  Back Exit");
+            } else {
+                GradientDrawable vodBg = new GradientDrawable();
+                vodBg.setColor(0x26FFFFFF);
+                vodBg.setCornerRadius(dp(6));
+                hudBadgeView.setBackground(vodBg);
+                hudBadgeView.setTextColor(0xFFE2E8F0);
+                hudBadgeView.setText(resBadge.isEmpty() ? "AIRPLAY" : "AIRPLAY  ·  " + resBadge);
+
+                long posMs = Math.max(0L, exoPlayer.getCurrentPosition());
+                long durMs = exoPlayer.getDuration();
+                if (durMs != C.TIME_UNSET && durMs > 0) {
+                    hudTimeView.setText(formatMs(posMs) + " / " + formatMs(durMs));
+                    ((View) progressTrack.getParent()).setVisibility(View.VISIBLE);
+                    float frac = Math.max(0f, Math.min(1f, (float) posMs / (float) durMs));
+                    int trackW = progressTrack.getWidth();
+                    if (trackW > 0) {
+                        ViewGroup.LayoutParams lp = progressFill.getLayoutParams();
+                        lp.width = Math.round(trackW * frac);
+                        progressFill.setLayoutParams(lp);
+                    }
+                } else {
+                    hudTimeView.setText(formatMs(posMs));
+                    ((View) progressTrack.getParent()).setVisibility(View.GONE);
+                }
+                hudHintView.setText("OK Play/Pause  ·  ◀ / ▶ ±10s  ·  Back Exit");
+            }
+        } else {
+            // Screen Mirroring mode
+            hudStateView.setText("AirPlay Mirroring");
+            GradientDrawable mBg = new GradientDrawable();
+            mBg.setColor(0x26FFFFFF);
+            mBg.setCornerRadius(dp(6));
+            hudBadgeView.setBackground(mBg);
+            hudBadgeView.setTextColor(0xFFE2E8F0);
+            hudBadgeView.setText(resBadge.isEmpty() ? "MIRROR" : resBadge);
+            hudTimeView.setText("Live");
+            ((View) progressTrack.getParent()).setVisibility(View.GONE);
+            hudHintView.setText("Press Back to return to Home");
+        }
+    }
+
+    private static String formatResolutionBadge(int h) {
+        if (h >= 2000) return "4K";
+        if (h >= 1000) return "1080p";
+        if (h >= 700) return "720p";
+        return "";
+    }
+
+    private static String formatMs(long ms) {
+        long totalSec = ms / 1000L;
+        long hrs = totalSec / 3600L;
+        long mins = (totalSec % 3600L) / 60L;
+        long secs = totalSec % 60L;
+        if (hrs > 0) {
+            return String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs);
+        }
+        return String.format(Locale.US, "%d:%02d", mins, secs);
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
     @Override
@@ -410,8 +643,53 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
             overridePendingTransition(0, 0);
             return true;
         }
-        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE && exoPlayer != null) {
-            try { exoPlayer.setPlayWhenReady(!exoPlayer.getPlayWhenReady()); } catch (Exception ignored) {}
+        if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+                || keyCode == KeyEvent.KEYCODE_ENTER
+                || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                || keyCode == KeyEvent.KEYCODE_SPACE) {
+            if (exoPlayer != null) {
+                boolean next = !exoPlayer.getPlayWhenReady();
+                exoPlayer.setPlayWhenReady(next);
+                showHud(next ? "▶  Playing" : "⏸  Paused");
+            } else {
+                showHud(null);
+            }
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) {
+            if (exoPlayer != null) {
+                if (exoPlayer.isCurrentMediaItemLive()) {
+                    showHud("●  Live Stream");
+                } else {
+                    long target = Math.max(0L, exoPlayer.getCurrentPosition() - SEEK_STEP_MS);
+                    exoPlayer.seekTo(target);
+                    showHud("↺  -10s");
+                }
+            } else {
+                showHud(null);
+            }
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
+            if (exoPlayer != null) {
+                if (exoPlayer.isCurrentMediaItemLive()) {
+                    exoPlayer.seekToDefaultPosition();
+                    exoPlayer.setPlayWhenReady(true);
+                    showHud("●  Live Edge");
+                } else {
+                    long dur = exoPlayer.getDuration();
+                    long target = exoPlayer.getCurrentPosition() + SEEK_STEP_MS;
+                    if (dur != C.TIME_UNSET && dur > 0) target = Math.min(dur, target);
+                    exoPlayer.seekTo(target);
+                    showHud("+10s  ↻");
+                }
+            } else {
+                showHud(null);
+            }
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+            showHud(null);
             return true;
         }
         return super.onKeyDown(keyCode, event);
@@ -419,6 +697,7 @@ public final class AirPlayPlayerActivity extends Activity implements SurfaceHold
 
     @Override
     protected void onDestroy() {
+        handler.removeCallbacks(hideHudRunnable);
         try { unregisterReceiver(controlReceiver); } catch (Exception ignored) {}
         stopExoPlayer();
         if (activeHolder != null) {
