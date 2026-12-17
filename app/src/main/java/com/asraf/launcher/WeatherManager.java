@@ -51,37 +51,66 @@ public class WeatherManager {
     }
 
     public static class HourPoint {
+        public final String dateIso;
         public final String timeLabel;
         public final float tempC;
         public final int weatherCode;
         public final int precipPct;
+        public final boolean isDay;
+        public final float windKmh;
+        public final int humidityPct;
 
-        public HourPoint(String timeLabel, float tempC, int weatherCode, int precipPct) {
+        public HourPoint(String dateIso, String timeLabel, float tempC, int weatherCode,
+                         int precipPct, boolean isDay, float windKmh, int humidityPct) {
+            this.dateIso = dateIso == null ? "" : dateIso;
             this.timeLabel = timeLabel;
             this.tempC = tempC;
             this.weatherCode = weatherCode;
             this.precipPct = precipPct;
+            this.isDay = isDay;
+            this.windKmh = windKmh;
+            this.humidityPct = humidityPct;
         }
     }
 
     public static class DayPoint {
+        public final String dateIso;
         public final String dayLabel;
+        public final String fullDayLabel;
         public final float minC;
         public final float maxC;
         public final int weatherCode;
         public final int precipPct;
+        public final float uvMax;
+        public final float windMaxKmh;
+        public final String sunriseLabel;
+        public final String sunsetLabel;
+        public final List<HourPoint> hours;
 
-        public DayPoint(String dayLabel, float minC, float maxC, int weatherCode, int precipPct) {
+        public DayPoint(String dateIso, String dayLabel, String fullDayLabel,
+                        float minC, float maxC, int weatherCode, int precipPct,
+                        float uvMax, float windMaxKmh, String sunriseLabel, String sunsetLabel,
+                        List<HourPoint> hours) {
+            this.dateIso = dateIso == null ? "" : dateIso;
             this.dayLabel = dayLabel;
+            this.fullDayLabel = fullDayLabel;
             this.minC = minC;
             this.maxC = maxC;
             this.weatherCode = weatherCode;
             this.precipPct = precipPct;
+            this.uvMax = uvMax;
+            this.windMaxKmh = windMaxKmh;
+            this.sunriseLabel = sunriseLabel == null ? "" : sunriseLabel;
+            this.sunsetLabel = sunsetLabel == null ? "" : sunsetLabel;
+            this.hours = hours == null ? new ArrayList<>() : hours;
         }
     }
 
     public static class WeatherData {
         public final float tempC;
+        public final float feelsLikeC;
+        public final int humidityPct;
+        public final float uvIndex;
         public final int weatherCode;
         public final float windKmh;
         public final boolean isDay;
@@ -93,7 +122,16 @@ public class WeatherManager {
 
         public WeatherData(float tempC, int weatherCode, float windKmh, boolean isDay, String city,
                            List<HourPoint> hourly, List<DayPoint> daily) {
+            this(tempC, tempC, -1, -1f, weatherCode, windKmh, isDay, city, hourly, daily);
+        }
+
+        public WeatherData(float tempC, float feelsLikeC, int humidityPct, float uvIndex,
+                           int weatherCode, float windKmh, boolean isDay, String city,
+                           List<HourPoint> hourly, List<DayPoint> daily) {
             this.tempC = tempC;
+            this.feelsLikeC = feelsLikeC;
+            this.humidityPct = humidityPct;
+            this.uvIndex = uvIndex;
             this.weatherCode = weatherCode;
             this.windKmh = windKmh;
             this.isDay = isDay;
@@ -227,10 +265,10 @@ public class WeatherManager {
 
             String url = String.format(Locale.US,
                     "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
-                            + "&current=temperature_2m,weather_code,wind_speed_10m,is_day"
-                            + "&hourly=temperature_2m,weather_code,precipitation_probability"
-                            + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
-                            + "&forecast_days=5&timezone=auto&temperature_unit=celsius&wind_speed_unit=kmh",
+                            + "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day,uv_index"
+                            + "&hourly=temperature_2m,weather_code,precipitation_probability,is_day,wind_speed_10m,relative_humidity_2m"
+                            + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max,sunrise,sunset,wind_speed_10m_max"
+                            + "&forecast_days=7&timezone=auto&temperature_unit=celsius&wind_speed_unit=kmh",
                     lat, lon);
             String body = httpGet(url);
             if (body == null) return getCached(prefs);
@@ -240,49 +278,52 @@ public class WeatherManager {
             if (current == null) return getCached(prefs);
 
             float tempC = (float) current.optDouble("temperature_2m", 20.0);
+            float feelsLikeC = (float) current.optDouble("apparent_temperature", tempC);
+            int humidityPct = current.optInt("relative_humidity_2m", -1);
+            float uvIndex = (float) current.optDouble("uv_index", -1.0);
             int code = current.optInt("weather_code", 0);
             float windKmh = (float) current.optDouble("wind_speed_10m", 0.0);
             boolean isDay = current.optInt("is_day", 1) == 1;
             String currentTimeStr = current.optString("time", "");
 
-            List<HourPoint> hourly = parseHourly(json.optJSONObject("hourly"), currentTimeStr);
-            List<DayPoint> daily = parseDaily(json.optJSONObject("daily"));
+            List<HourPoint> allHourly = parseAllHourly(json.optJSONObject("hourly"), currentTimeStr);
+            List<DayPoint> daily = parseDaily(json.optJSONObject("daily"), allHourly, currentTimeStr);
+            List<HourPoint> upcoming = daily.isEmpty() ? allHourly : daily.get(0).hours;
 
             prefs.saveCachedWeather(tempC, code, windKmh, isDay);
-            return new WeatherData(tempC, code, windKmh, isDay, city, hourly, daily);
+            return new WeatherData(tempC, feelsLikeC, humidityPct, uvIndex, code, windKmh, isDay, city, upcoming, daily);
         } catch (Exception ignored) {
             return getCached(prefs);
         }
     }
 
-    private static List<HourPoint> parseHourly(JSONObject hourlyObj, String currentTimeStr) {
+    private static List<HourPoint> parseAllHourly(JSONObject hourlyObj, String currentTimeStr) {
         List<HourPoint> out = new ArrayList<>();
         if (hourlyObj == null) return out;
         JSONArray times = hourlyObj.optJSONArray("time");
         JSONArray temps = hourlyObj.optJSONArray("temperature_2m");
         JSONArray codes = hourlyObj.optJSONArray("weather_code");
         JSONArray precips = hourlyObj.optJSONArray("precipitation_probability");
+        JSONArray isDays = hourlyObj.optJSONArray("is_day");
+        JSONArray winds = hourlyObj.optJSONArray("wind_speed_10m");
+        JSONArray hums = hourlyObj.optJSONArray("relative_humidity_2m");
         if (times == null || temps == null || codes == null) return out;
 
-        int startIdx = 0;
-        if (!TextUtils.isEmpty(currentTimeStr) && currentTimeStr.length() >= 13) {
-            String prefix = currentTimeStr.substring(0, 13); // yyyy-MM-ddTHH
-            for (int i = 0; i < times.length(); i++) {
-                String t = times.optString(i, "");
-                if (t.startsWith(prefix)) {
-                    startIdx = i + 1;
-                    break;
-                }
-            }
-        }
-        int endIdx = Math.min(times.length(), startIdx + 6);
-        for (int i = startIdx; i < endIdx; i++) {
+        String nowPrefix = (!TextUtils.isEmpty(currentTimeStr) && currentTimeStr.length() >= 13)
+                ? currentTimeStr.substring(0, 13) : "";
+
+        for (int i = 0; i < times.length(); i++) {
             String raw = times.optString(i, "");
-            String label = formatHourLabel(raw);
+            if (raw.length() < 16) continue;
+            String dateIso = raw.substring(0, 10);
+            String label = (!nowPrefix.isEmpty() && raw.startsWith(nowPrefix)) ? "Now" : formatHourLabel(raw);
             float temp = (float) temps.optDouble(i, 20.0);
             int code = codes.optInt(i, 0);
             int precip = (precips != null) ? precips.optInt(i, 0) : 0;
-            out.add(new HourPoint(label, temp, code, precip));
+            boolean day = (isDays == null) || isDays.optInt(i, 1) == 1;
+            float wind = (winds != null) ? (float) winds.optDouble(i, 0.0) : 0f;
+            int hum = (hums != null) ? hums.optInt(i, -1) : -1;
+            out.add(new HourPoint(dateIso, label, temp, code, precip, day, wind, hum));
         }
         return out;
     }
@@ -300,7 +341,21 @@ public class WeatherManager {
         }
     }
 
-    private static List<DayPoint> parseDaily(JSONObject dailyObj) {
+    private static String formatSunTime(String iso) {
+        if (iso == null || iso.length() < 16) return "";
+        try {
+            int hour = Integer.parseInt(iso.substring(11, 13));
+            String min = iso.substring(14, 16);
+            String ampm = hour >= 12 ? "PM" : "AM";
+            int h12 = hour % 12;
+            if (h12 == 0) h12 = 12;
+            return h12 + ":" + min + " " + ampm;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static List<DayPoint> parseDaily(JSONObject dailyObj, List<HourPoint> allHourly, String currentTimeStr) {
         List<DayPoint> out = new ArrayList<>();
         if (dailyObj == null) return out;
         JSONArray times = dailyObj.optJSONArray("time");
@@ -308,25 +363,66 @@ public class WeatherManager {
         JSONArray maxs = dailyObj.optJSONArray("temperature_2m_max");
         JSONArray codes = dailyObj.optJSONArray("weather_code");
         JSONArray precips = dailyObj.optJSONArray("precipitation_probability_max");
+        JSONArray uvs = dailyObj.optJSONArray("uv_index_max");
+        JSONArray sunrises = dailyObj.optJSONArray("sunrise");
+        JSONArray sunsets = dailyObj.optJSONArray("sunset");
+        JSONArray windMaxs = dailyObj.optJSONArray("wind_speed_10m_max");
         if (times == null || mins == null || maxs == null || codes == null) return out;
 
         SimpleDateFormat inFmt = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
-        SimpleDateFormat dayFmt = new SimpleDateFormat("EEE", Locale.getDefault());
-        int count = Math.min(5, times.length());
+        SimpleDateFormat shortDayFmt = new SimpleDateFormat("EEE", Locale.getDefault());
+        SimpleDateFormat fullDayFmt = new SimpleDateFormat("EEEE", Locale.getDefault());
+        String nowHourStr = (!TextUtils.isEmpty(currentTimeStr) && currentTimeStr.length() >= 13)
+                ? currentTimeStr.substring(11, 13) : "";
+
+        int count = Math.min(7, times.length());
         for (int i = 0; i < count; i++) {
-            String dayLabel = (i == 0) ? "Today" : times.optString(i, "");
+            String dateIso = times.optString(i, "");
+            String dayLabel = (i == 0) ? "Today" : dateIso;
+            String fullDayLabel = (i == 0) ? "Today" : dateIso;
             if (i > 0) {
                 try {
-                    Date d = inFmt.parse(times.optString(i, ""));
-                    if (d != null) dayLabel = dayFmt.format(d);
-                } catch (Exception ignored) {
-                }
+                    Date d = inFmt.parse(dateIso);
+                    if (d != null) {
+                        dayLabel = shortDayFmt.format(d);
+                        fullDayLabel = fullDayFmt.format(d);
+                    }
+                } catch (Exception ignored) {}
             }
             float minC = (float) mins.optDouble(i, 10.0);
             float maxC = (float) maxs.optDouble(i, 20.0);
             int code = codes.optInt(i, 0);
             int precip = (precips != null) ? precips.optInt(i, 0) : 0;
-            out.add(new DayPoint(dayLabel, minC, maxC, code, precip));
+            float uvMax = (uvs != null) ? (float) uvs.optDouble(i, 0.0) : 0f;
+            float windMax = (windMaxs != null) ? (float) windMaxs.optDouble(i, 0.0) : 0f;
+            String sunrise = (sunrises != null) ? formatSunTime(sunrises.optString(i, "")) : "";
+            String sunset = (sunsets != null) ? formatSunTime(sunsets.optString(i, "")) : "";
+
+            List<HourPoint> dayHours = new ArrayList<>();
+            boolean passedNow = (i > 0) || nowHourStr.isEmpty();
+            for (HourPoint hp : allHourly) {
+                if (!dateIso.equals(hp.dateIso)) continue;
+                if (!passedNow) {
+                    if ("Now".equals(hp.timeLabel)) {
+                        passedNow = true;
+                        dayHours.add(hp);
+                    }
+                } else {
+                    dayHours.add(hp);
+                }
+            }
+            // If late at night on Today, pad with next morning hours so Today always has a rich strip
+            if (i == 0 && dayHours.size() < 8 && i + 1 < count) {
+                String tomorrowIso = times.optString(1, "");
+                for (HourPoint hp : allHourly) {
+                    if (tomorrowIso.equals(hp.dateIso) && dayHours.size() < 12) {
+                        dayHours.add(hp);
+                    }
+                }
+            }
+
+            out.add(new DayPoint(dateIso, dayLabel, fullDayLabel, minC, maxC, code, precip,
+                    uvMax, windMax, sunrise, sunset, dayHours));
         }
         return out;
     }
