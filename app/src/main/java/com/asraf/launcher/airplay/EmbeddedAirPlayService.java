@@ -80,6 +80,7 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
     private volatile float clientVolumeDb = 0f;
     private PowerManager.WakeLock wakeLock;
     private WifiManager.MulticastLock multicastLock;
+    private WifiManager.WifiLock wifiLock;
     private NsdManager nsdManager;
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
@@ -345,7 +346,9 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
                 .setOngoing(true)
                 .build();
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            startForeground(NOTIF_ID, notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                            | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
         } else if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
         } else {
@@ -369,6 +372,13 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
                 multicastLock = wm.createMulticastLock("moderntv_airplay_mdns");
                 multicastLock.setReferenceCounted(false);
                 multicastLock.acquire();
+                @SuppressWarnings("deprecation")
+                int wifiMode = (Build.VERSION.SDK_INT >= 29)
+                        ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wm.createWifiLock(wifiMode, "moderntv_airplay_wifi");
+                wifiLock.setReferenceCounted(false);
+                wifiLock.acquire();
             }
 
             AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
@@ -526,6 +536,10 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
         if (multicastLock != null) {
             try { if (multicastLock.isHeld()) multicastLock.release(); } catch (Exception ignored) {}
             multicastLock = null;
+        }
+        if (wifiLock != null) {
+            try { if (wifiLock.isHeld()) wifiLock.release(); } catch (Exception ignored) {}
+            wifiLock = null;
         }
         if (wakeLock != null) {
             try { if (wakeLock.isHeld()) wakeLock.release(); } catch (Exception ignored) {}
