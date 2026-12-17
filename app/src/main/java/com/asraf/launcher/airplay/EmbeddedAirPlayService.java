@@ -4,10 +4,17 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.media.AudioManager;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.net.wifi.WifiManager;
@@ -50,6 +57,7 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
     public static final String ACTION_START = "com.asraf.launcher.airplay.START";
     public static final String ACTION_STOP = "com.asraf.launcher.airplay.STOP";
     public static final String ACTION_RESTART = "com.asraf.launcher.airplay.RESTART";
+    public static final String ACTION_REFRESH_MDNS = "com.asraf.launcher.airplay.REFRESH_MDNS";
 
     private static volatile EmbeddedAirPlayService instance;
     private static volatile int lastVideoWidth = 1920;
@@ -61,7 +69,9 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
     private final List<NsdManager.RegistrationListener> nsdListeners = new ArrayList<>();
 
     private long nativeHandle = 0L;
+    private int activePort = DEFAULT_PORT;
     private boolean running = false;
+    private long lastMdnsRefreshMs = 0L;
     private volatile boolean videoPlaybackActive = false;
     private volatile boolean mirroringActive = false;
     private volatile boolean playerOpen = false;
@@ -69,6 +79,11 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
     private PowerManager.WakeLock wakeLock;
     private WifiManager.MulticastLock multicastLock;
     private NsdManager nsdManager;
+    private ConnectivityManager connectivityManager;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private BroadcastReceiver screenOnReceiver;
+
+    private final Runnable debouncedMdnsRefresh = () -> refreshMdnsIfIdle("network/wake");
 
     private final Runnable closePlayerRunnable = () -> {
         if (!videoPlaybackActive && !mirroringActive) {
@@ -115,6 +130,22 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
         try {
             context.startService(i);
         } catch (Exception ignored) {}
+    }
+
+    public static void refreshDiscovery(Context context) {
+        LauncherPrefs prefs = new LauncherPrefs(context);
+        if (!prefs.isAirPlayEnabled()) return;
+        Intent i = new Intent(context, EmbeddedAirPlayService.class);
+        i.setAction(ACTION_REFRESH_MDNS);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                context.startForegroundService(i);
+            } else {
+                context.startService(i);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to refresh AirPlay discovery", e);
+        }
     }
 
     public static void attachMirrorSurface(Surface surface) {
@@ -168,6 +199,59 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
         super.onCreate();
         instance = this;
         createNotificationChannel();
+        registerSystemMonitors();
+    }
+
+    private void registerSystemMonitors() {
+        // Re-announce mDNS whenever TV wakes from sleep (Chromecast standby drops NsdManager leases)
+        screenOnReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent != null && Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
+                    scheduleMdnsRefresh(1500L);
+                }
+            }
+        };
+        try {
+            IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(screenOnReceiver, f, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(screenOnReceiver, f);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to register screenOnReceiver", e);
+        }
+
+        // Re-announce mDNS whenever Wi-Fi/Ethernet reconnects or IP address changes
+        connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (connectivityManager != null) {
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    scheduleMdnsRefresh(1500L);
+                }
+
+                @Override
+                public void onLinkPropertiesChanged(Network network, LinkProperties linkProperties) {
+                    scheduleMdnsRefresh(1500L);
+                }
+            };
+            try {
+                NetworkRequest req = new NetworkRequest.Builder()
+                        .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                        .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                        .build();
+                connectivityManager.registerNetworkCallback(req, networkCallback);
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to register networkCallback", e);
+            }
+        }
+    }
+
+    private void scheduleMdnsRefresh(long delayMs) {
+        mainHandler.removeCallbacks(debouncedMdnsRefresh);
+        mainHandler.postDelayed(debouncedMdnsRefresh, delayMs);
     }
 
     @Override
@@ -194,6 +278,8 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
             startServer(prefs.getTvName());
         } else if (!running) {
             startServer(prefs.getTvName());
+        } else if (ACTION_REFRESH_MDNS.equals(action)) {
+            refreshMdnsIfIdle("resume");
         }
         return START_STICKY;
     }
@@ -289,22 +375,11 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
                 stopServer();
                 return;
             }
+            activePort = port;
 
             // Advertise mDNS services
             nsdManager = (NsdManager) getSystemService(Context.NSD_SERVICE);
-            Map<String, String> raopTxt = NativeBridge.INSTANCE.nativeGetRaopTxtRecords(nativeHandle);
-            Map<String, String> airplayTxt = NativeBridge.INSTANCE.nativeGetAirplayTxtRecords(nativeHandle);
-            String raopName = NativeBridge.INSTANCE.nativeGetRaopServiceName(nativeHandle);
-            String serverName = NativeBridge.INSTANCE.nativeGetServerName(nativeHandle);
-
-            if (nsdManager != null) {
-                if (raopName != null && raopTxt != null) {
-                    registerNsd(raopName, "_raop._tcp", port, raopTxt);
-                }
-                if (serverName != null && airplayTxt != null) {
-                    registerNsd(serverName, "_airplay._tcp", port, airplayTxt);
-                }
-            }
+            registerAllMdnsLocked();
 
             running = true;
             Log.i(TAG, "Embedded AirPlay started as '" + effectiveName + "' on port " + port);
@@ -312,6 +387,45 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
             Log.e(TAG, "Failed to start EmbeddedAirPlayService", t);
             stopServer();
         }
+    }
+
+    private synchronized void refreshMdnsIfIdle(String reason) {
+        if (!running || nativeHandle == 0L) return;
+        if (videoPlaybackActive || mirroringActive) return;
+        long now = System.currentTimeMillis();
+        if (now - lastMdnsRefreshMs < 20_000L) return;
+        Log.i(TAG, "Refreshing AirPlay mDNS advertisement (" + reason + ")");
+        registerAllMdnsLocked();
+    }
+
+    private void registerAllMdnsLocked() {
+        if (nativeHandle == 0L) return;
+        if (nsdManager == null) {
+            nsdManager = (NsdManager) getSystemService(Context.NSD_SERVICE);
+        }
+        if (nsdManager == null) return;
+
+        for (NsdManager.RegistrationListener l : nsdListeners) {
+            try { nsdManager.unregisterService(l); } catch (Exception ignored) {}
+        }
+        nsdListeners.clear();
+
+        if (multicastLock != null && !multicastLock.isHeld()) {
+            try { multicastLock.acquire(); } catch (Exception ignored) {}
+        }
+
+        Map<String, String> raopTxt = NativeBridge.INSTANCE.nativeGetRaopTxtRecords(nativeHandle);
+        Map<String, String> airplayTxt = NativeBridge.INSTANCE.nativeGetAirplayTxtRecords(nativeHandle);
+        String raopName = NativeBridge.INSTANCE.nativeGetRaopServiceName(nativeHandle);
+        String serverName = NativeBridge.INSTANCE.nativeGetServerName(nativeHandle);
+
+        if (raopName != null && raopTxt != null) {
+            registerNsd(raopName, "_raop._tcp", activePort, raopTxt);
+        }
+        if (serverName != null && airplayTxt != null) {
+            registerNsd(serverName, "_airplay._tcp", activePort, airplayTxt);
+        }
+        lastMdnsRefreshMs = System.currentTimeMillis();
     }
 
     private void registerNsd(String name, String type, int port, Map<String, String> txt) {
@@ -435,6 +549,15 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
 
     @Override
     public void onDestroy() {
+        mainHandler.removeCallbacks(debouncedMdnsRefresh);
+        if (screenOnReceiver != null) {
+            try { unregisterReceiver(screenOnReceiver); } catch (Exception ignored) {}
+            screenOnReceiver = null;
+        }
+        if (connectivityManager != null && networkCallback != null) {
+            try { connectivityManager.unregisterNetworkCallback(networkCallback); } catch (Exception ignored) {}
+            networkCallback = null;
+        }
         stopServer();
         if (instance == this) instance = null;
         super.onDestroy();

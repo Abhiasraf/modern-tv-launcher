@@ -641,6 +641,7 @@ public class MainActivity extends Activity {
         if (UpdateManager.shouldAutoCheck(prefs)) {
             checkForUpdatesAsync(false);
         }
+        com.asraf.launcher.airplay.EmbeddedAirPlayService.refreshDiscovery(this);
         resetIdleTimer();
     }
 
