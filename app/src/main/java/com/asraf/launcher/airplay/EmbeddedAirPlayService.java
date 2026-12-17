@@ -71,6 +71,8 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
     private long nativeHandle = 0L;
     private int activePort = DEFAULT_PORT;
     private boolean running = false;
+    private boolean networkWasLost = false;
+    private String lastKnownIp = "";
     private long lastMdnsRefreshMs = 0L;
     private volatile boolean videoPlaybackActive = false;
     private volatile boolean mirroringActive = false;
@@ -84,6 +86,13 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
     private BroadcastReceiver screenOnReceiver;
 
     private final Runnable debouncedMdnsRefresh = () -> refreshMdnsIfIdle("network/wake");
+    private final Runnable delayedRegisterMdns = () -> {
+        synchronized (EmbeddedAirPlayService.this) {
+            if (running && nativeHandle != 0L) {
+                registerNsdEntriesLocked();
+            }
+        }
+    };
 
     private final Runnable closePlayerRunnable = () -> {
         if (!videoPlaybackActive && !mirroringActive) {
@@ -223,18 +232,33 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
             Log.w(TAG, "Failed to register screenOnReceiver", e);
         }
 
-        // Re-announce mDNS whenever Wi-Fi/Ethernet reconnects or IP address changes
+        // Re-announce mDNS only when Wi-Fi/Ethernet actually reconnects after a drop or IP changes
         connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
         if (connectivityManager != null) {
             networkCallback = new ConnectivityManager.NetworkCallback() {
                 @Override
+                public void onLost(Network network) {
+                    networkWasLost = true;
+                }
+
+                @Override
                 public void onAvailable(Network network) {
-                    scheduleMdnsRefresh(1500L);
+                    if (networkWasLost) {
+                        networkWasLost = false;
+                        scheduleMdnsRefresh(2000L);
+                    }
                 }
 
                 @Override
                 public void onLinkPropertiesChanged(Network network, LinkProperties linkProperties) {
-                    scheduleMdnsRefresh(1500L);
+                    String newIp = extractIpv4(linkProperties);
+                    if (!newIp.isEmpty() && !lastKnownIp.isEmpty() && !newIp.equals(lastKnownIp)) {
+                        Log.i(TAG, "IP changed " + lastKnownIp + " -> " + newIp + ", restarting AirPlay");
+                        lastKnownIp = newIp;
+                        mainHandler.postDelayed(() -> restart(EmbeddedAirPlayService.this), 1000L);
+                    } else if (!newIp.isEmpty() && lastKnownIp.isEmpty()) {
+                        lastKnownIp = newIp;
+                    }
                 }
             };
             try {
@@ -247,6 +271,19 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
                 Log.w(TAG, "Failed to register networkCallback", e);
             }
         }
+    }
+
+    private static String extractIpv4(LinkProperties lp) {
+        if (lp == null) return "";
+        try {
+            for (android.net.LinkAddress la : lp.getLinkAddresses()) {
+                if (la.getAddress() instanceof java.net.Inet4Address && !la.getAddress().isLoopbackAddress()) {
+                    String host = la.getAddress().getHostAddress();
+                    if (host != null) return host;
+                }
+            }
+        } catch (Exception ignored) {}
+        return "";
     }
 
     private void scheduleMdnsRefresh(long delayMs) {
@@ -377,9 +414,9 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
             }
             activePort = port;
 
-            // Advertise mDNS services
+            // Advertise mDNS services (wait briefly if any previous unregister was just issued)
             nsdManager = (NsdManager) getSystemService(Context.NSD_SERVICE);
-            registerAllMdnsLocked();
+            registerNsdEntriesLocked();
 
             running = true;
             Log.i(TAG, "Embedded AirPlay started as '" + effectiveName + "' on port " + port);
@@ -395,20 +432,27 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
         long now = System.currentTimeMillis();
         if (now - lastMdnsRefreshMs < 20_000L) return;
         Log.i(TAG, "Refreshing AirPlay mDNS advertisement (" + reason + ")");
-        registerAllMdnsLocked();
+        unregisterNsdEntriesLocked();
+        // NsdManager.unregisterService is asynchronous; wait 600ms before re-registering to avoid name/active collisions
+        mainHandler.removeCallbacks(delayedRegisterMdns);
+        mainHandler.postDelayed(delayedRegisterMdns, 600L);
     }
 
-    private void registerAllMdnsLocked() {
+    private void unregisterNsdEntriesLocked() {
+        if (nsdManager != null) {
+            for (NsdManager.RegistrationListener l : nsdListeners) {
+                try { nsdManager.unregisterService(l); } catch (Exception ignored) {}
+            }
+        }
+        nsdListeners.clear();
+    }
+
+    private void registerNsdEntriesLocked() {
         if (nativeHandle == 0L) return;
         if (nsdManager == null) {
             nsdManager = (NsdManager) getSystemService(Context.NSD_SERVICE);
         }
         if (nsdManager == null) return;
-
-        for (NsdManager.RegistrationListener l : nsdListeners) {
-            try { nsdManager.unregisterService(l); } catch (Exception ignored) {}
-        }
-        nsdListeners.clear();
 
         if (multicastLock != null && !multicastLock.isHeld()) {
             try { multicastLock.acquire(); } catch (Exception ignored) {}
@@ -550,6 +594,7 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
     @Override
     public void onDestroy() {
         mainHandler.removeCallbacks(debouncedMdnsRefresh);
+        mainHandler.removeCallbacks(delayedRegisterMdns);
         if (screenOnReceiver != null) {
             try { unregisterReceiver(screenOnReceiver); } catch (Exception ignored) {}
             screenOnReceiver = null;
