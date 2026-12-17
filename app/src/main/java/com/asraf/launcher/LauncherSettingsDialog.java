@@ -9,6 +9,7 @@ import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -21,6 +22,8 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -35,7 +38,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * D-pad friendly OLED settings overlay for rearranging/changing hero cards, apps, weather, updates, and display preferences.
+ * tvOS-inspired 2-pane OLED frosted-glass customization overlay.
+ * Left sidebar switches categories instantaneously; right pane renders sleek pill toggles & controls.
  */
 public class LauncherSettingsDialog extends Dialog {
 
@@ -46,13 +50,34 @@ public class LauncherSettingsDialog extends Dialog {
         void onCheckForUpdatesNow();
     }
 
+    private static final Typeface TF_LIGHT = Typeface.create("sans-serif-light", Typeface.NORMAL);
     private static final Typeface TF_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private static final Typeface TF_REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
+
+    private static final String[][] CATEGORIES = new String[][]{
+            {"▦", "Home Cards", "Customize your Watch Now hero cards (2–4)"},
+            {"⊞", "More Apps", "Manage bottom dock order and visibility"},
+            {"☀", "Weather", "Location, temperature units, and live effects"},
+            {"◐", "Display", "OLED aesthetics, clock, remote & screensaver"},
+            {"◎", "AirPlay & Cast", "Built-in AirPlay 2 receiver & per-TV name"},
+            {"↻", "System", "Software updates and factory defaults"},
+    };
 
     private final LauncherPrefs prefs;
     private final Map<String, String> heroLabels;
     private final Map<String, String> utilLabels;
     private final SettingsChangeListener listener;
+
+    private final List<LinearLayout> navItems = new ArrayList<>();
+    private final List<GradientDrawable> navBgs = new ArrayList<>();
+    private final List<TextView> navLabels = new ArrayList<>();
+    private final List<TextView> navIcons = new ArrayList<>();
+
+    private int activeCategory = 0;
+    private TextView paneTitleView;
+    private TextView paneSubView;
+    private ScrollView contentScroll;
+    private LinearLayout contentPane;
 
     private LinearLayout heroOrderContainer;
     private LinearLayout utilOrderContainer;
@@ -75,118 +100,322 @@ public class LauncherSettingsDialog extends Dialog {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
 
-        LinearLayout root = new LinearLayout(getContext());
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xEE06070B);
-        root.setPadding(dp(56), dp(32), dp(56), dp(28));
+        // Backdrop scrim (generous floating margins like tvOS)
+        FrameLayout scrim = new FrameLayout(getContext());
+        scrim.setBackgroundColor(0xCC040508);
+        scrim.setPadding(dp(72), dp(42), dp(72), dp(42));
 
-        // Header
-        LinearLayout header = new LinearLayout(getContext());
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
+        // Floating 2-pane neutral charcoal-obsidian frosted glass modal
+        LinearLayout modal = new LinearLayout(getContext());
+        modal.setOrientation(LinearLayout.HORIZONTAL);
+        GradientDrawable modalBg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xF21C1E24, 0xF514161B}
+        );
+        modalBg.setCornerRadius(dp(26));
+        modalBg.setStroke(dp(1), 0x26FFFFFF);
+        modal.setBackground(modalBg);
+        modal.setClipToOutline(true);
+
+        // --- LEFT SIDEBAR RAIL ---
+        LinearLayout sidebar = new LinearLayout(getContext());
+        sidebar.setOrientation(LinearLayout.VERTICAL);
+        sidebar.setPadding(dp(22), dp(28), dp(18), dp(22));
+        sidebar.setBackgroundColor(0x500C0D11);
+
+        // Sidebar Header
+        LinearLayout brandRow = new LinearLayout(getContext());
+        brandRow.setOrientation(LinearLayout.HORIZONTAL);
+        brandRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(getContext());
-        title.setText("LAUNCHER SETTINGS");
+        title.setText("Customize");
         title.setTextColor(0xFFF8FAFC);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-        title.setLetterSpacing(0.14f);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 23);
         title.setTypeface(TF_MEDIUM);
-        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        brandRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView verBadge = new TextView(getContext());
+        verBadge.setText("v" + UpdateManager.getCurrentVersionName(getContext()));
+        verBadge.setTextColor(0xAACBD5E1);
+        verBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        verBadge.setTypeface(TF_MEDIUM);
+        verBadge.setPadding(dp(9), dp(3), dp(9), dp(3));
+        GradientDrawable vBg = new GradientDrawable();
+        vBg.setCornerRadius(dp(99));
+        vBg.setColor(0x1EFFFFFF);
+        verBadge.setBackground(vBg);
+        brandRow.addView(verBadge);
+
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brLp.bottomMargin = dp(22);
+        brLp.leftMargin = dp(6);
+        brLp.rightMargin = dp(4);
+        sidebar.addView(brandRow, brLp);
+
+        // Sidebar Navigation Items
+        navItems.clear();
+        navBgs.clear();
+        navLabels.clear();
+        navIcons.clear();
+        for (int i = 0; i < CATEGORIES.length; i++) {
+            final int idx = i;
+            LinearLayout nav = new LinearLayout(getContext());
+            nav.setOrientation(LinearLayout.HORIZONTAL);
+            nav.setGravity(Gravity.CENTER_VERTICAL);
+            nav.setPadding(dp(14), dp(12), dp(14), dp(12));
+            nav.setFocusable(true);
+            nav.setClickable(true);
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(14));
+            nav.setBackground(bg);
+
+            TextView icon = new TextView(getContext());
+            icon.setText(CATEGORIES[i][0]);
+            icon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            icon.setGravity(Gravity.CENTER);
+            nav.addView(icon, new LinearLayout.LayoutParams(dp(24), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            TextView lbl = new TextView(getContext());
+            lbl.setText(CATEGORIES[i][1]);
+            lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            lbl.setTypeface(TF_MEDIUM);
+            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lLp.leftMargin = dp(10);
+            nav.addView(lbl, lLp);
+
+            nav.setOnClickListener(v -> selectCategory(idx));
+            nav.setOnFocusChangeListener((v, hasFocus) -> {
+                if (hasFocus) {
+                    selectCategory(idx);
+                } else {
+                    updateNavStyles();
+                }
+            });
+
+            navItems.add(nav);
+            navBgs.add(bg);
+            navLabels.add(lbl);
+            navIcons.add(icon);
+
+            LinearLayout.LayoutParams nLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            nLp.bottomMargin = dp(6);
+            sidebar.addView(nav, nLp);
+        }
+
+        // Sidebar bottom spacer + hint
+        sidebar.addView(new View(getContext()), new LinearLayout.LayoutParams(1, 0, 1f));
 
         TextView hint = new TextView(getContext());
-        hint.setText("Changes apply immediately  ·  Back to close");
-        hint.setTextColor(0x88CBD5E1);
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        hint.setTypeface(TF_REGULAR);
-        header.addView(hint);
+        hint.setText("▲▼ Category  ·  ▶ Edit\nBack to close");
+        hint.setTextColor(0x66CBD5E1);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        hint.setLineSpacing(dp(3), 1f);
+        hint.setPadding(dp(8), 0, dp(4), 0);
+        sidebar.addView(hint);
 
-        LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        headerLp.bottomMargin = dp(20);
-        root.addView(header, headerLp);
+        modal.addView(sidebar, new LinearLayout.LayoutParams(dp(248), ViewGroup.LayoutParams.MATCH_PARENT));
 
-        ScrollView scroll = new ScrollView(getContext());
-        scroll.setVerticalScrollBarEnabled(false);
+        // Subtle vertical glass divider
+        View divider = new View(getContext());
+        divider.setBackgroundColor(0x18FFFFFF);
+        modal.addView(divider, new LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT));
 
-        LinearLayout body = new LinearLayout(getContext());
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(0, dp(4), 0, dp(24));
+        // --- RIGHT CONTENT PANE ---
+        LinearLayout rightCol = new LinearLayout(getContext());
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        rightCol.setPadding(dp(34), dp(26), dp(34), dp(22));
 
-        // --- Section 1: Rearrange & Change Watch Now Hero Cards (2–4) ---
-        body.addView(buildSectionTitle("WATCH NOW HERO CARDS (2–4)"));
-        heroOrderContainer = new LinearLayout(getContext());
-        heroOrderContainer.setOrientation(LinearLayout.VERTICAL);
-        body.addView(heroOrderContainer);
-        rebuildHeroOrderList(null);
+        paneTitleView = new TextView(getContext());
+        paneTitleView.setTextColor(0xFFF8FAFC);
+        paneTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
+        paneTitleView.setTypeface(TF_MEDIUM);
+        rightCol.addView(paneTitleView);
 
-        // --- Section 2: Rearrange & Toggle More Apps ---
-        body.addView(buildSectionTitle("MORE APPS ORDER & VISIBILITY"));
-        utilOrderContainer = new LinearLayout(getContext());
-        utilOrderContainer.setOrientation(LinearLayout.VERTICAL);
-        body.addView(utilOrderContainer);
-        rebuildUtilOrderList(null);
+        paneSubView = new TextView(getContext());
+        paneSubView.setTextColor(0x88CBD5E1);
+        paneSubView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        paneSubView.setTypeface(TF_REGULAR);
+        LinearLayout.LayoutParams psLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        psLp.topMargin = dp(2);
+        psLp.bottomMargin = dp(18);
+        rightCol.addView(paneSubView, psLp);
 
-        // --- Section 3: Weather ---
-        body.addView(buildSectionTitle("WEATHER"));
-        body.addView(buildToggleRow("Show Weather", "Display current temperature & condition in top bar",
+        contentScroll = new ScrollView(getContext());
+        contentScroll.setVerticalScrollBarEnabled(false);
+
+        contentPane = new LinearLayout(getContext());
+        contentPane.setOrientation(LinearLayout.VERTICAL);
+        contentPane.setPadding(0, dp(2), 0, dp(16));
+        contentScroll.addView(contentPane, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        rightCol.addView(contentScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        modal.addView(rightCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        scrim.addView(modal, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(scrim);
+
+        Window window = getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT);
+        }
+
+        selectCategory(0);
+        navItems.get(0).post(() -> navItems.get(0).requestFocus());
+    }
+
+    private void selectCategory(int idx) {
+        if (idx < 0 || idx >= CATEGORIES.length) return;
+        boolean changed = (activeCategory != idx) || contentPane.getChildCount() == 0;
+        activeCategory = idx;
+        updateNavStyles();
+        if (!changed) return;
+
+        paneTitleView.setText(CATEGORIES[idx][1]);
+        paneSubView.setText(CATEGORIES[idx][2]);
+        contentPane.removeAllViews();
+        contentScroll.scrollTo(0, 0);
+
+        switch (idx) {
+            case 0:
+                heroOrderContainer = new LinearLayout(getContext());
+                heroOrderContainer.setOrientation(LinearLayout.VERTICAL);
+                contentPane.addView(heroOrderContainer);
+                rebuildHeroOrderList(null);
+                break;
+            case 1:
+                utilOrderContainer = new LinearLayout(getContext());
+                utilOrderContainer.setOrientation(LinearLayout.VERTICAL);
+                contentPane.addView(utilOrderContainer);
+                rebuildUtilOrderList(null);
+                break;
+            case 2:
+                buildWeatherPane();
+                break;
+            case 3:
+                buildDisplayPane();
+                break;
+            case 4:
+                buildAirPlayPane();
+                break;
+            case 5:
+                buildSystemPane();
+                break;
+        }
+    }
+
+    private void updateNavStyles() {
+        for (int i = 0; i < navItems.size(); i++) {
+            boolean active = (i == activeCategory);
+            boolean focused = navItems.get(i).hasFocus();
+            GradientDrawable bg = navBgs.get(i);
+            TextView lbl = navLabels.get(i);
+            TextView icon = navIcons.get(i);
+
+            if (focused) {
+                bg.setColor(0x34FFFFFF);
+                bg.setStroke(dp(1), 0xB3FFFFFF);
+                lbl.setTextColor(0xFFFFFFFF);
+                icon.setTextColor(0xFFFFFFFF);
+            } else if (active) {
+                bg.setColor(0x1CFFFFFF);
+                bg.setStroke(dp(1), 0x26FFFFFF);
+                lbl.setTextColor(0xFFF8FAFC);
+                icon.setTextColor(0xFFE2E8F0);
+            } else {
+                bg.setColor(0x00000000);
+                bg.setStroke(0, 0);
+                lbl.setTextColor(0x88CBD5E1);
+                icon.setTextColor(0x66CBD5E1);
+            }
+        }
+    }
+
+    // --- CATEGORY PANES ---
+
+    private void buildWeatherPane() {
+        contentPane.addView(buildToggleRow("Show Weather", "Display temperature & forecast pill in top bar",
                 prefs.isShowWeather(), checked -> {
                     prefs.setShowWeather(checked);
                     listener.onWeatherPrefsChanged(false);
                 }));
-        body.addView(buildToggleRow("Ambient Weather Hints", "Subtle rain, snow, clouds, sun & wind effects",
+        contentPane.addView(buildToggleRow("Live Weather Atmosphere", "Golden-hour sun glow, rain, snow, clouds & starry nights",
                 prefs.isWeatherEffectsEnabled(), checked -> {
                     prefs.setWeatherEffectsEnabled(checked);
                     listener.onWeatherPrefsChanged(false);
                 }));
-        body.addView(buildChoiceRow("Temperature Unit", "Switch between Fahrenheit and Celsius",
+        contentPane.addView(buildChoiceRow("Temperature Unit", "Switch between Fahrenheit and Celsius",
                 prefs.isUseFahrenheit() ? "°F" : "°C", valueView -> {
                     boolean next = !prefs.isUseFahrenheit();
                     prefs.setUseFahrenheit(next);
                     valueView.setText(next ? "°F" : "°C");
                     listener.onWeatherPrefsChanged(false);
                 }));
-        body.addView(buildCityRow());
+        contentPane.addView(buildCityRow());
+    }
 
-        // --- Section 4: Display & Interface ---
-        body.addView(buildSectionTitle("DISPLAY & INTERFACE"));
-        body.addView(buildToggleRow("Ambient Focus Glow", "Color aura behind the focused card (off = pure OLED black)",
+    private void buildDisplayPane() {
+        contentPane.addView(buildToggleRow("Ambient Focus Glow", "Subtle color aura behind focused card (off = pure OLED black)",
                 prefs.isAmbientGlowEnabled(), checked -> {
                     prefs.setAmbientGlowEnabled(checked);
                     listener.onDisplayPrefsChanged();
                 }));
-        body.addView(buildToggleRow("Night Auto-Dim (10 PM – 6 AM)", "Softens screen brightness late at night for dark-room OLED viewing",
+        contentPane.addView(buildToggleRow("Night Auto-Dim (10 PM – 6 AM)", "Softens screen brightness late at night for dark-room viewing",
                 prefs.isNightDimEnabled(), checked -> {
                     prefs.setNightDimEnabled(checked);
                     listener.onDisplayPrefsChanged();
                 }));
-        body.addView(buildChoiceRow("Clock Format", "Follow system setting, 12-hour, or 24-hour",
+        contentPane.addView(buildChoiceRow("Clock Format", "Follow system setting, 12-hour, or 24-hour",
                 clockModeLabel(prefs.getClockMode()), valueView -> {
                     int next = (prefs.getClockMode() + 1) % 3;
                     prefs.setClockMode(next);
                     valueView.setText(clockModeLabel(next));
                     listener.onDisplayPrefsChanged();
                 }));
-        body.addView(buildToggleRow("Show VPN Status Pill", "Live Surfshark VPN indicator in top bar",
+        contentPane.addView(buildToggleRow("Show VPN Status Pill", "Live VPN status indicator in the top bar",
                 prefs.isShowVpnPill(), checked -> {
                     prefs.setShowVpnPill(checked);
                     listener.onDisplayPrefsChanged();
                 }));
-        body.addView(buildToggleRow("Hide Uninstalled Apps", "Hide missing More Apps pills instead of dimming them",
+        contentPane.addView(buildToggleRow("Hide Uninstalled Apps", "Hide missing More Apps pills instead of dimming them",
                 prefs.isHideUninstalled(), checked -> {
                     prefs.setHideUninstalled(checked);
                     listener.onLayoutPrefsChanged();
                 }));
-        body.addView(buildChoiceRow("Hold Home Button", "Action when tapping & holding the remote Home button",
+        contentPane.addView(buildChoiceRow("Hold Home Button", "Action when holding the remote Home button",
                 holdHomeLabel(prefs.getHoldHomeMode()), valueView -> {
                     int next = (prefs.getHoldHomeMode() + 1) % 3;
                     prefs.setHoldHomeMode(next);
                     valueView.setText(holdHomeLabel(next));
                 }));
+        contentPane.addView(buildChoiceRow("Auto-Start Ambient After", "Start screensaver after inactivity on Home",
+                idleMinutesLabel(prefs.getIdleScreensaverMinutes()), valueView -> {
+                    int next = nextIdleMinutes(prefs.getIdleScreensaverMinutes());
+                    prefs.setIdleScreensaverMinutes(next);
+                    valueView.setText(idleMinutesLabel(next));
+                    listener.onDisplayPrefsChanged();
+                }));
+        contentPane.addView(buildChoiceRow("Screensaver Play Duration", "How long screensaver runs before TV sleeps",
+                durationMinutesLabel(prefs.getScreensaverDurationMinutes()), valueView -> {
+                    int next = nextDurationMinutes(prefs.getScreensaverDurationMinutes());
+                    prefs.setScreensaverDurationMinutes(next);
+                    valueView.setText(durationMinutesLabel(next));
+                }));
+    }
 
-        // --- Section 5: AirPlay & Cast ---
-        body.addView(buildSectionTitle("AIRPLAY & CAST"));
-        body.addView(buildTvNameRow());
-        body.addView(buildToggleRow("Built-in AirPlay Receiver", "Always-hidden AirPlay 2 receiver (auto-returns to Home on disconnect)",
+    private void buildAirPlayPane() {
+        contentPane.addView(buildTvNameRow());
+        contentPane.addView(buildToggleRow("Built-in AirPlay Receiver", "Always-hidden AirPlay 2 receiver (auto-returns to Home on stop)",
                 prefs.isAirPlayEnabled(), checked -> {
                     prefs.setAirPlayEnabled(checked);
                     if (checked) {
@@ -195,7 +424,7 @@ public class LauncherSettingsDialog extends Dialog {
                         EmbeddedAirPlayService.stop(getContext());
                     }
                 }));
-        body.addView(buildChoiceRow("Google Cast (Built-in)", "Managed by Chromecast / Android TV OS in the background",
+        contentPane.addView(buildChoiceRow("Google Cast (Built-in)", "Managed by Chromecast / Android TV OS in the background",
                 "System", v -> {
                     try {
                         getContext().startActivity(new Intent(Settings.ACTION_CAST_SETTINGS)
@@ -207,37 +436,18 @@ public class LauncherSettingsDialog extends Dialog {
                         } catch (Exception ignored2) {}
                     }
                 }));
+    }
 
-        // --- Section 6: Screensaver & Sleep ---
-        body.addView(buildSectionTitle("SCREENSAVER & SLEEP"));
-        body.addView(buildChoiceRow("Auto-Start Ambient After", "Start Ambient screensaver after inactivity on Home",
-                idleMinutesLabel(prefs.getIdleScreensaverMinutes()), valueView -> {
-                    int next = nextIdleMinutes(prefs.getIdleScreensaverMinutes());
-                    prefs.setIdleScreensaverMinutes(next);
-                    valueView.setText(idleMinutesLabel(next));
-                    listener.onDisplayPrefsChanged();
-                }));
-        body.addView(buildChoiceRow("Screensaver Play Duration", "How long screensaver stays on before TV sleeps",
-                durationMinutesLabel(prefs.getScreensaverDurationMinutes()), valueView -> {
-                    int next = nextDurationMinutes(prefs.getScreensaverDurationMinutes());
-                    prefs.setScreensaverDurationMinutes(next);
-                    valueView.setText(durationMinutesLabel(next));
-                }));
-
-        // --- Section 6: Updates ---
-        body.addView(buildSectionTitle("UPDATES"));
-        body.addView(buildToggleRow("Auto-Check for Updates", "Periodically check GitHub Releases for new launcher versions",
+    private void buildSystemPane() {
+        contentPane.addView(buildToggleRow("Auto-Check for Updates", "Periodically check GitHub Releases for new launcher versions",
                 prefs.isAutoUpdateEnabled(), checked -> prefs.setAutoUpdateEnabled(checked)));
         String ver = UpdateManager.getCurrentVersionName(getContext());
-        body.addView(buildChoiceRow("Check for Updates Now", "Current version: v" + ver + "  ·  GitHub Releases",
+        contentPane.addView(buildChoiceRow("Check for Updates Now", "Current version: v" + ver + "  ·  GitHub Releases",
                 "Check", v -> {
                     dismiss();
                     listener.onCheckForUpdatesNow();
                 }, 0xFF34D399));
-
-        // --- Section 6: Reset ---
-        body.addView(buildSectionTitle("RESET"));
-        body.addView(buildActionRow("Reset All Settings to Defaults", "Restore original order, weather & display options",
+        contentPane.addView(buildActionRow("Reset All Settings to Defaults", "Restore original order, weather & display options (keeps TV name)",
                 "Reset", () -> {
                     prefs.resetDefaults();
                     listener.onLayoutPrefsChanged();
@@ -245,29 +455,12 @@ public class LauncherSettingsDialog extends Dialog {
                     listener.onWeatherPrefsChanged(true);
                     dismiss();
                 }));
-
-        scroll.addView(body, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        setContentView(root);
-
-        Window window = getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT);
-        }
-
-        // Focus first interactive item
-        body.post(() -> {
-            View first = heroOrderContainer.getChildCount() > 0 ? heroOrderContainer.getChildAt(0) : null;
-            if (first != null) first.requestFocus();
-        });
     }
 
+    // --- HERO CARDS & MORE APPS LISTS ---
+
     private void rebuildHeroOrderList(String focusId) {
+        if (heroOrderContainer == null) return;
         heroOrderContainer.removeAllViews();
         List<String> order = prefs.getHeroOrder();
         for (int i = 0; i < order.size(); i++) {
@@ -277,21 +470,25 @@ public class LauncherSettingsDialog extends Dialog {
 
             LinearLayout row = buildRowContainer();
 
+            View appIcon = buildAppIconBadge(id);
+            if (appIcon != null) {
+                LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+                iLp.rightMargin = dp(12);
+                row.addView(appIcon, iLp);
+            }
+
             TextView name = new TextView(getContext());
-            name.setText((i + 1) + ".  " + label);
+            name.setText(label);
             name.setTextColor(0xFFF8FAFC);
             name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             name.setTypeface(TF_MEDIUM);
             row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            View changeBtn = buildSmallChip("Change App", true, () -> showHeroAppPicker(idx));
+            View changeBtn = buildSmallChip("Change", true, () -> showHeroAppPicker(idx));
             row.addView(changeBtn);
 
             View editTextBtn = buildSmallChip("Label", true, () -> promptEditHeroText(id, label));
-            LinearLayout.LayoutParams etLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-            etLp.leftMargin = dp(8);
-            row.addView(editTextBtn, etLp);
+            row.addView(editTextBtn, chipMarginLp());
 
             View leftBtn = buildSmallChip("◀", i > 0, () -> {
                 if (idx > 0) {
@@ -301,10 +498,7 @@ public class LauncherSettingsDialog extends Dialog {
                     rebuildHeroOrderList(id);
                 }
             });
-            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-            lLp.leftMargin = dp(8);
-            row.addView(leftBtn, lLp);
+            row.addView(leftBtn, chipMarginLp());
 
             View rightBtn = buildSmallChip("▶", i < order.size() - 1, () -> {
                 if (idx < order.size() - 1) {
@@ -314,10 +508,7 @@ public class LauncherSettingsDialog extends Dialog {
                     rebuildHeroOrderList(id);
                 }
             });
-            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-            rLp.leftMargin = dp(8);
-            row.addView(rightBtn, rLp);
+            row.addView(rightBtn, chipMarginLp());
 
             boolean canRemove = order.size() > LauncherPrefs.MIN_HERO_COUNT;
             View removeBtn = buildSmallChip("Remove", canRemove, () -> {
@@ -328,10 +519,7 @@ public class LauncherSettingsDialog extends Dialog {
                     rebuildHeroOrderList(order.get(Math.min(idx, order.size() - 1)));
                 }
             });
-            LinearLayout.LayoutParams rmLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-            rmLp.leftMargin = dp(8);
-            row.addView(removeBtn, rmLp);
+            row.addView(removeBtn, chipMarginLp());
 
             heroOrderContainer.addView(row, rowMarginLp());
 
@@ -351,115 +539,8 @@ public class LauncherSettingsDialog extends Dialog {
         }
     }
 
-    private void promptEditHeroText(String id, String titleName) {
-        LinearLayout box = new LinearLayout(getContext());
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(24), dp(12), dp(24), dp(4));
-
-        EditText badgeInput = new EditText(getContext());
-        badgeInput.setHint("Badge (e.g. CAMERAS, STREAMING)");
-        badgeInput.setText(prefs.getCustomHeroBadge(id));
-        box.addView(badgeInput);
-
-        EditText subInput = new EditText(getContext());
-        subInput.setHint("Subtitle (e.g. Live security feeds)");
-        subInput.setText(prefs.getCustomHeroSubtitle(id));
-        box.addView(subInput);
-
-        new AlertDialog.Builder(getContext())
-                .setTitle("Customize " + titleName)
-                .setMessage("Leave blank to use default badge/subtitle.")
-                .setView(box)
-                .setPositiveButton("Save", (d, w) -> {
-                    prefs.setCustomHeroBadge(id, badgeInput.getText().toString());
-                    prefs.setCustomHeroSubtitle(id, subInput.getText().toString());
-                    listener.onLayoutPrefsChanged();
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private String resolveHeroDisplayName(String id) {
-        if (heroLabels.containsKey(id)) return heroLabels.get(id);
-        try {
-            PackageManager pm = getContext().getPackageManager();
-            CharSequence cs = pm.getApplicationLabel(pm.getApplicationInfo(id, 0));
-            if (cs != null && cs.length() > 0) return cs.toString();
-        } catch (Exception ignored) {
-        }
-        return id;
-    }
-
-    private void showHeroAppPicker(int slotIndex) {
-        PackageManager pm = getContext().getPackageManager();
-        String selfPkg = getContext().getPackageName();
-
-        List<String> optionIds = new ArrayList<>();
-        List<String> optionLabels = new ArrayList<>();
-
-        // Built-in styled hero presets first
-        for (String builtInId : LauncherPrefs.DEFAULT_HERO_IDS) {
-            optionIds.add(builtInId);
-            String title = heroLabels.containsKey(builtInId) ? heroLabels.get(builtInId) : builtInId;
-            optionLabels.add(title + "  (Preset)");
-        }
-
-        // All installed TV / launchable apps
-        Map<String, String> installed = new LinkedHashMap<>();
-        collectLaunchableApps(pm, Intent.CATEGORY_LEANBACK_LAUNCHER, selfPkg, installed);
-        collectLaunchableApps(pm, Intent.CATEGORY_LAUNCHER, selfPkg, installed);
-
-        List<Map.Entry<String, String>> sorted = new ArrayList<>(installed.entrySet());
-        Collections.sort(sorted, Comparator.comparing(e -> e.getValue().toLowerCase()));
-        for (Map.Entry<String, String> e : sorted) {
-            optionIds.add(e.getKey());
-            optionLabels.add(e.getValue());
-        }
-
-        CharSequence[] items = optionLabels.toArray(new CharSequence[0]);
-        String dialogTitle = (slotIndex < 0)
-                ? "Add Watch Now Hero App"
-                : "Choose Hero Slot " + (slotIndex + 1);
-        new AlertDialog.Builder(getContext())
-                .setTitle(dialogTitle)
-                .setItems(items, (dialog, which) -> {
-                    String picked = optionIds.get(which);
-                    List<String> order = prefs.getHeroOrder();
-                    int existingIdx = order.indexOf(picked);
-                    if (slotIndex < 0) {
-                        if (existingIdx < 0 && order.size() < LauncherPrefs.MAX_HERO_COUNT) {
-                            order.add(picked);
-                        }
-                    } else if (existingIdx >= 0 && existingIdx != slotIndex) {
-                        Collections.swap(order, existingIdx, slotIndex);
-                    } else if (slotIndex < order.size()) {
-                        order.set(slotIndex, picked);
-                    }
-                    prefs.setHeroOrder(order);
-                    listener.onLayoutPrefsChanged();
-                    rebuildHeroOrderList(picked);
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private static void collectLaunchableApps(PackageManager pm, String category,
-                                              String selfPkg, Map<String, String> out) {
-        Intent intent = new Intent(Intent.ACTION_MAIN);
-        intent.addCategory(category);
-        List<ResolveInfo> list = pm.queryIntentActivities(intent, 0);
-        if (list == null) return;
-        for (ResolveInfo ri : list) {
-            if (ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
-            String pkg = ri.activityInfo.packageName;
-            if (pkg.equals(selfPkg) || out.containsKey(pkg)) continue;
-            CharSequence cs = ri.loadLabel(pm);
-            String label = (cs != null && cs.length() > 0) ? cs.toString() : pkg;
-            out.put(pkg, label);
-        }
-    }
-
     private void rebuildUtilOrderList(String focusId) {
+        if (utilOrderContainer == null) return;
         utilOrderContainer.removeAllViews();
         List<String> order = prefs.getUtilOrder();
         for (int i = 0; i < order.size(); i++) {
@@ -471,8 +552,15 @@ public class LauncherSettingsDialog extends Dialog {
 
             LinearLayout row = buildRowContainer();
 
+            View appIcon = buildAppIconBadge(id);
+            if (appIcon != null) {
+                LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(26), dp(26));
+                iLp.rightMargin = dp(12);
+                row.addView(appIcon, iLp);
+            }
+
             TextView name = new TextView(getContext());
-            name.setText((i + 1) + ".  " + label);
+            name.setText(label);
             name.setTextColor(hidden ? 0x66CBD5E1 : 0xFFF8FAFC);
             name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             name.setTypeface(TF_MEDIUM);
@@ -496,10 +584,7 @@ public class LauncherSettingsDialog extends Dialog {
                     rebuildUtilOrderList(id);
                 }
             });
-            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-            rLp.leftMargin = dp(8);
-            row.addView(rightBtn, rLp);
+            row.addView(rightBtn, chipMarginLp());
 
             View actionBtn;
             if (isDefault) {
@@ -516,10 +601,7 @@ public class LauncherSettingsDialog extends Dialog {
                     rebuildUtilOrderList(order.isEmpty() ? null : order.get(Math.min(idx, order.size() - 1)));
                 });
             }
-            LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-            vLp.leftMargin = dp(8);
-            row.addView(actionBtn, vLp);
+            row.addView(actionBtn, chipMarginLp());
 
             utilOrderContainer.addView(row, rowMarginLp());
 
@@ -530,11 +612,55 @@ public class LauncherSettingsDialog extends Dialog {
 
         View addUtilRow = buildChoiceRow(
                 "Add App to More Apps",
-                "Pin any installed TV app to the bottom More Apps bar",
+                "Pin any installed TV app to the bottom dock",
                 "+ Add",
                 v -> showUtilAppPicker(),
                 0xFF34D399);
         utilOrderContainer.addView(addUtilRow);
+    }
+
+    // --- DIALOGS & PICKERS (DARK THEME) ---
+
+    private AlertDialog.Builder darkAlertBuilder() {
+        return new AlertDialog.Builder(getContext(), AlertDialog.THEME_DEVICE_DEFAULT_DARK);
+    }
+
+    private void promptEditHeroText(String id, String titleName) {
+        LinearLayout box = new LinearLayout(getContext());
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(24), dp(12), dp(24), dp(4));
+
+        EditText badgeInput = new EditText(getContext());
+        badgeInput.setHint("Badge (e.g. CAMERAS, STREAMING)");
+        badgeInput.setText(prefs.getCustomHeroBadge(id));
+        box.addView(badgeInput);
+
+        EditText subInput = new EditText(getContext());
+        subInput.setHint("Subtitle (e.g. Live security feeds)");
+        subInput.setText(prefs.getCustomHeroSubtitle(id));
+        box.addView(subInput);
+
+        darkAlertBuilder()
+                .setTitle("Customize " + titleName)
+                .setMessage("Leave blank to use default badge/subtitle.")
+                .setView(box)
+                .setPositiveButton("Save", (d, w) -> {
+                    prefs.setCustomHeroBadge(id, badgeInput.getText().toString());
+                    prefs.setCustomHeroSubtitle(id, subInput.getText().toString());
+                    listener.onLayoutPrefsChanged();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private String resolveHeroDisplayName(String id) {
+        if (heroLabels.containsKey(id)) return heroLabels.get(id);
+        try {
+            PackageManager pm = getContext().getPackageManager();
+            CharSequence cs = pm.getApplicationLabel(pm.getApplicationInfo(id, 0));
+            if (cs != null && cs.length() > 0) return cs.toString();
+        } catch (Exception ignored) {}
+        return id;
     }
 
     private String resolveUtilDisplayName(String id) {
@@ -543,9 +669,59 @@ public class LauncherSettingsDialog extends Dialog {
             PackageManager pm = getContext().getPackageManager();
             CharSequence cs = pm.getApplicationLabel(pm.getApplicationInfo(id, 0));
             if (cs != null && cs.length() > 0) return cs.toString();
-        } catch (Exception ignored) {
-        }
+        } catch (Exception ignored) {}
         return id;
+    }
+
+    private void showHeroAppPicker(int slotIndex) {
+        PackageManager pm = getContext().getPackageManager();
+        String selfPkg = getContext().getPackageName();
+
+        List<String> optionIds = new ArrayList<>();
+        List<String> optionLabels = new ArrayList<>();
+
+        for (String builtInId : LauncherPrefs.DEFAULT_HERO_IDS) {
+            optionIds.add(builtInId);
+            String title = heroLabels.containsKey(builtInId) ? heroLabels.get(builtInId) : builtInId;
+            optionLabels.add(title + "  (Preset)");
+        }
+
+        Map<String, String> installed = new LinkedHashMap<>();
+        collectLaunchableApps(pm, Intent.CATEGORY_LEANBACK_LAUNCHER, selfPkg, installed);
+        collectLaunchableApps(pm, Intent.CATEGORY_LAUNCHER, selfPkg, installed);
+
+        List<Map.Entry<String, String>> sorted = new ArrayList<>(installed.entrySet());
+        Collections.sort(sorted, Comparator.comparing(e -> e.getValue().toLowerCase()));
+        for (Map.Entry<String, String> e : sorted) {
+            optionIds.add(e.getKey());
+            optionLabels.add(e.getValue());
+        }
+
+        CharSequence[] items = optionLabels.toArray(new CharSequence[0]);
+        String dialogTitle = (slotIndex < 0)
+                ? "Add Watch Now Hero App"
+                : "Choose Hero Slot " + (slotIndex + 1);
+        darkAlertBuilder()
+                .setTitle(dialogTitle)
+                .setItems(items, (dialog, which) -> {
+                    String picked = optionIds.get(which);
+                    List<String> order = prefs.getHeroOrder();
+                    int existingIdx = order.indexOf(picked);
+                    if (slotIndex < 0) {
+                        if (existingIdx < 0 && order.size() < LauncherPrefs.MAX_HERO_COUNT) {
+                            order.add(picked);
+                        }
+                    } else if (existingIdx >= 0 && existingIdx != slotIndex) {
+                        Collections.swap(order, existingIdx, slotIndex);
+                    } else if (slotIndex < order.size()) {
+                        order.set(slotIndex, picked);
+                    }
+                    prefs.setHeroOrder(order);
+                    listener.onLayoutPrefsChanged();
+                    rebuildHeroOrderList(picked);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void showUtilAppPicker() {
@@ -565,7 +741,7 @@ public class LauncherSettingsDialog extends Dialog {
             labels.add(e.getValue());
         }
 
-        new AlertDialog.Builder(getContext())
+        darkAlertBuilder()
                 .setTitle("Add App to More Apps")
                 .setItems(labels.toArray(new CharSequence[0]), (dialog, which) -> {
                     String pkg = pkgs.get(which);
@@ -579,6 +755,22 @@ public class LauncherSettingsDialog extends Dialog {
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
+    }
+
+    private static void collectLaunchableApps(PackageManager pm, String category,
+                                              String selfPkg, Map<String, String> out) {
+        Intent intent = new Intent(Intent.ACTION_MAIN);
+        intent.addCategory(category);
+        List<ResolveInfo> list = pm.queryIntentActivities(intent, 0);
+        if (list == null) return;
+        for (ResolveInfo ri : list) {
+            if (ri.activityInfo == null || ri.activityInfo.packageName == null) continue;
+            String pkg = ri.activityInfo.packageName;
+            if (pkg.equals(selfPkg) || out.containsKey(pkg)) continue;
+            CharSequence cs = ri.loadLabel(pm);
+            String label = (cs != null && cs.length() > 0) ? cs.toString() : pkg;
+            out.put(pkg, label);
+        }
     }
 
     private View buildTvNameRow() {
@@ -602,10 +794,7 @@ public class LauncherSettingsDialog extends Dialog {
         textCol.addView(tvNameValueView);
 
         row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        View renameBtn = buildSmallChip("Rename", true, this::promptTvName);
-        row.addView(renameBtn);
-
+        row.addView(buildSmallChip("Rename", true, this::promptTvName));
         row.setLayoutParams(rowMarginLp());
         return row;
     }
@@ -617,7 +806,7 @@ public class LauncherSettingsDialog extends Dialog {
         input.setText(prefs.getTvName());
         input.setSelection(input.getText().length());
 
-        new AlertDialog.Builder(getContext())
+        darkAlertBuilder()
                 .setTitle("TV / AirPlay Name")
                 .setMessage("Displayed on iPhone/Mac AirPlay (saved per TV across updates):")
                 .setView(input)
@@ -660,20 +849,13 @@ public class LauncherSettingsDialog extends Dialog {
         textCol.addView(cityValueView);
 
         row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        View setCityBtn = buildSmallChip("Set City", true, this::promptCustomCity);
-        row.addView(setCityBtn);
-
-        View autoBtn = buildSmallChip("Auto IP", true, () -> {
+        row.addView(buildSmallChip("Set City", true, this::promptCustomCity));
+        row.addView(buildSmallChip("Auto IP", true, () -> {
             prefs.setCustomCity("");
             prefs.clearSavedLocation();
             cityValueView.setText("Auto (refreshing…)");
             listener.onWeatherPrefsChanged(true);
-        });
-        LinearLayout.LayoutParams autoLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-        autoLp.leftMargin = dp(8);
-        row.addView(autoBtn, autoLp);
+        }), chipMarginLp());
 
         row.setLayoutParams(rowMarginLp());
         return row;
@@ -695,7 +877,7 @@ public class LauncherSettingsDialog extends Dialog {
         input.setText(prefs.getCustomCity());
         input.setSelection(input.getText().length());
 
-        new AlertDialog.Builder(getContext())
+        darkAlertBuilder()
                 .setTitle("Weather City")
                 .setMessage("Enter a city name (useful if VPN changes your IP location):")
                 .setView(input)
@@ -711,6 +893,8 @@ public class LauncherSettingsDialog extends Dialog {
                 .show();
     }
 
+    // --- SLEEK GLASS CONTROLS ---
+
     private interface ToggleCallback {
         void onToggle(boolean checked);
     }
@@ -719,18 +903,85 @@ public class LauncherSettingsDialog extends Dialog {
         void onClick(TextView valueView);
     }
 
+    /**
+     * Real iOS/tvOS-style sliding pill toggle switch row.
+     */
     private View buildToggleRow(String titleText, String subtitleText, boolean initial, ToggleCallback cb) {
         final boolean[] state = new boolean[]{initial};
-        return buildChoiceRow(titleText, subtitleText, initial ? "ON" : "OFF", valueView -> {
+        LinearLayout row = buildRowContainer();
+        row.setFocusable(true);
+        row.setClickable(true);
+
+        final GradientDrawable rowBg = createRowBg(false);
+        row.setBackground(rowBg);
+
+        LinearLayout textCol = new LinearLayout(getContext());
+        textCol.setOrientation(LinearLayout.VERTICAL);
+
+        TextView title = new TextView(getContext());
+        title.setText(titleText);
+        title.setTextColor(0xFFF8FAFC);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        title.setTypeface(TF_MEDIUM);
+        textCol.addView(title);
+
+        TextView sub = new TextView(getContext());
+        sub.setText(subtitleText);
+        sub.setTextColor(0x88CBD5E1);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        sub.setTypeface(TF_REGULAR);
+        textCol.addView(sub);
+
+        row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        // Sliding pill switch (Apple green #34C759)
+        final FrameLayout track = new FrameLayout(getContext());
+        final GradientDrawable trackBg = new GradientDrawable();
+        trackBg.setCornerRadius(dp(99));
+        trackBg.setColor(initial ? 0xFF34C759 : 0x33FFFFFF);
+        track.setBackground(trackBg);
+
+        final View thumb = new View(getContext());
+        GradientDrawable thumbBg = new GradientDrawable();
+        thumbBg.setShape(GradientDrawable.OVAL);
+        thumbBg.setColor(0xFFFFFFFF);
+        thumb.setBackground(thumbBg);
+
+        int trackW = dp(44);
+        int trackH = dp(24);
+        int thumbD = dp(18);
+        int pad = dp(3);
+        FrameLayout.LayoutParams thumbLp = new FrameLayout.LayoutParams(thumbD, thumbD, Gravity.CENTER_VERTICAL);
+        thumbLp.leftMargin = pad;
+        thumb.setTranslationX(initial ? (trackW - thumbD - pad * 2) : 0);
+        track.addView(thumb, thumbLp);
+
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(trackW, trackH);
+        tLp.leftMargin = dp(14);
+        row.addView(track, tLp);
+
+        row.setOnFocusChangeListener((v, hasFocus) -> {
+            rowBg.setColor(hasFocus ? 0x26FFFFFF : 0x10FFFFFF);
+            rowBg.setStroke(dp(hasFocus ? 2 : 1), hasFocus ? 0xCCFFFFFF : 0x1AFFFFFF);
+            v.animate().scaleX(hasFocus ? 1.012f : 1.0f).scaleY(hasFocus ? 1.012f : 1.0f).setDuration(100).start();
+        });
+
+        row.setOnClickListener(v -> {
             state[0] = !state[0];
-            valueView.setText(state[0] ? "ON" : "OFF");
-            valueView.setTextColor(state[0] ? 0xFF34D399 : 0xFF94A3B8);
+            trackBg.setColor(state[0] ? 0xFF34C759 : 0x33FFFFFF);
+            thumb.animate()
+                    .translationX(state[0] ? (trackW - thumbD - pad * 2) : 0)
+                    .setDuration(140)
+                    .start();
             cb.onToggle(state[0]);
-        }, initial ? 0xFF34D399 : 0xFF94A3B8);
+        });
+
+        row.setLayoutParams(rowMarginLp());
+        return row;
     }
 
     private View buildChoiceRow(String titleText, String subtitleText, String initialVal, ChoiceCallback cb) {
-        return buildChoiceRow(titleText, subtitleText, initialVal, cb, 0xFF6C8CFF);
+        return buildChoiceRow(titleText, subtitleText, initialVal, cb, 0xFF93C5FD);
     }
 
     private View buildChoiceRow(String titleText, String subtitleText, String initialVal,
@@ -739,7 +990,7 @@ public class LauncherSettingsDialog extends Dialog {
         row.setFocusable(true);
         row.setClickable(true);
 
-        GradientDrawable bg = createRowBg(false);
+        final GradientDrawable bg = createRowBg(false);
         row.setBackground(bg);
 
         LinearLayout textCol = new LinearLayout(getContext());
@@ -764,14 +1015,19 @@ public class LauncherSettingsDialog extends Dialog {
         TextView val = new TextView(getContext());
         val.setText(initialVal);
         val.setTextColor(valColor);
-        val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         val.setTypeface(TF_MEDIUM);
         val.setPadding(dp(12), dp(6), dp(12), dp(6));
+        GradientDrawable valBg = new GradientDrawable();
+        valBg.setCornerRadius(dp(99));
+        valBg.setColor(0x16FFFFFF);
+        val.setBackground(valBg);
         row.addView(val);
 
         row.setOnFocusChangeListener((v, hasFocus) -> {
-            bg.setColor(hasFocus ? 0x28FFFFFF : 0x12FFFFFF);
-            bg.setStroke(hasFocus ? dp(2) : dp(1), hasFocus ? 0xFF6C8CFF : 0x1FFFFFFF);
+            bg.setColor(hasFocus ? 0x26FFFFFF : 0x10FFFFFF);
+            bg.setStroke(dp(hasFocus ? 2 : 1), hasFocus ? 0xCCFFFFFF : 0x1AFFFFFF);
+            v.animate().scaleX(hasFocus ? 1.012f : 1.0f).scaleY(hasFocus ? 1.012f : 1.0f).setDuration(100).start();
         });
         row.setOnClickListener(v -> cb.onClick(val));
         row.setLayoutParams(rowMarginLp());
@@ -785,25 +1041,25 @@ public class LauncherSettingsDialog extends Dialog {
     private View buildSmallChip(String text, boolean enabled, Runnable onClick) {
         TextView chip = new TextView(getContext());
         chip.setText(text);
-        chip.setTextColor(enabled ? 0xFFE2E8F0 : 0x44CBD5E1);
+        chip.setTextColor(enabled ? 0xFFE2E8F0 : 0x40CBD5E1);
         chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         chip.setTypeface(TF_MEDIUM);
         chip.setGravity(Gravity.CENTER);
-        chip.setPadding(dp(14), 0, dp(14), 0);
+        chip.setPadding(dp(13), 0, dp(13), 0);
         chip.setFocusable(enabled);
         chip.setClickable(enabled);
-        chip.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
+        chip.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)));
 
-        GradientDrawable bg = new GradientDrawable();
+        final GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(dp(99));
-        bg.setColor(enabled ? 0x1CFFFFFF : 0x0AFFFFFF);
-        bg.setStroke(dp(1), enabled ? 0x26FFFFFF : 0x10FFFFFF);
+        bg.setColor(enabled ? 0x18FFFFFF : 0x08FFFFFF);
+        bg.setStroke(dp(1), enabled ? 0x24FFFFFF : 0x0EFFFFFF);
         chip.setBackground(bg);
 
         if (enabled) {
             chip.setOnFocusChangeListener((v, hasFocus) -> {
-                bg.setColor(hasFocus ? 0x38FFFFFF : 0x1CFFFFFF);
-                bg.setStroke(hasFocus ? dp(2) : dp(1), hasFocus ? 0xFF6C8CFF : 0x26FFFFFF);
+                bg.setColor(hasFocus ? 0x3CFFFFFF : 0x18FFFFFF);
+                bg.setStroke(dp(hasFocus ? 2 : 1), hasFocus ? 0xE6FFFFFF : 0x24FFFFFF);
                 chip.setTextColor(hasFocus ? 0xFFFFFFFF : 0xFFE2E8F0);
             });
             chip.setOnClickListener(v -> onClick.run());
@@ -811,43 +1067,73 @@ public class LauncherSettingsDialog extends Dialog {
         return chip;
     }
 
-    private TextView buildSectionTitle(String text) {
-        TextView tv = new TextView(getContext());
-        tv.setText(text);
-        tv.setTextColor(0x996C8CFF);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        tv.setLetterSpacing(0.18f);
-        tv.setTypeface(TF_MEDIUM);
+    private View buildAppIconBadge(String id) {
+        String pkg = resolvePackageForId(id);
+        if (pkg == null) return null;
+        try {
+            Drawable icon = getContext().getPackageManager().getApplicationIcon(pkg);
+            ImageView iv = new ImageView(getContext());
+            iv.setImageDrawable(icon);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(7));
+            bg.setColor(0x22FFFFFF);
+            iv.setBackground(bg);
+            iv.setClipToOutline(true);
+            return iv;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String resolvePackageForId(String id) {
+        if (id == null) return null;
+        if (id.contains(".")) return id;
+        switch (id) {
+            case "smarttube": return "org.smarttube.stable";
+            case "farzietv": return "com.farzie.tv";
+            case "brodystv": return "tv.brodys.free";
+            case "primevideo": return "com.amazon.amazonvideo.livingroom";
+            case "asraftv": return "com.asraf.tv";
+            case "yodesi": return "com.ome.yodesi";
+            case "spotify": return "com.spotify.tv.android";
+            case "netflix": return "com.netflix.ninja";
+            case "youtube": return "com.google.android.youtube.tv";
+            case "adguardvpn": return "com.adguard.vpn";
+            case "surfshark": return "com.surfshark.vpnclient.android";
+            case "playstore": return "com.android.vending";
+            default: return null;
+        }
+    }
+
+    private LinearLayout.LayoutParams chipMarginLp() {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(18);
-        lp.bottomMargin = dp(8);
-        lp.leftMargin = dp(4);
-        tv.setLayoutParams(lp);
-        return tv;
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
+        lp.leftMargin = dp(8);
+        return lp;
     }
 
     private LinearLayout buildRowContainer() {
         LinearLayout row = new LinearLayout(getContext());
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(18), dp(12), dp(18), dp(12));
+        row.setPadding(dp(18), dp(13), dp(18), dp(13));
         row.setBackground(createRowBg(false));
         return row;
     }
 
     private GradientDrawable createRowBg(boolean focused) {
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(14));
-        bg.setColor(focused ? 0x28FFFFFF : 0x12FFFFFF);
-        bg.setStroke(focused ? dp(2) : dp(1), focused ? 0xFF6C8CFF : 0x1FFFFFFF);
+        bg.setCornerRadius(dp(16));
+        bg.setColor(focused ? 0x26FFFFFF : 0x10FFFFFF);
+        bg.setStroke(dp(focused ? 2 : 1), focused ? 0xCCFFFFFF : 0x1AFFFFFF);
         return bg;
     }
 
     private LinearLayout.LayoutParams rowMarginLp() {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(8);
+        lp.bottomMargin = dp(9);
         return lp;
     }
 

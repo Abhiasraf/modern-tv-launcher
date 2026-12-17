@@ -24,10 +24,10 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Apple Weather-inspired OLED forecast overlay:
- * - Current hero header with Feels Like, Humidity, Wind, UV & Sunrise/Sunset
- * - Interactive 7-Day forecast strip with temperature range bars (focus or click any day)
- * - Dynamic scrollable Hourly breakdown for the selected day
+ * Apple Weather-inspired OLED dark frosted-glass forecast screen:
+ * - Hero header: City + vector icon, large thin temperature, condition & H/L, and 4 glass metric tiles
+ * - 7-Day Forecast strip: clickable glass cards with vector icons, rain %, and inline gradient range bar
+ * - Selected Day Hourly Forecast: glowing cubic Bezier spline temperature curve inside a single glass panel
  */
 public class WeatherForecastDialog extends Dialog {
 
@@ -45,7 +45,7 @@ public class WeatherForecastDialog extends Dialog {
     private TextView hourlyHeaderView;
     private TextView dayMetaView;
     private HorizontalScrollView hourlyScroll;
-    private LinearLayout hourlyRow;
+    private HourlySplineView hourlySplineView;
     private int selectedDayIdx = 0;
 
     public WeatherForecastDialog(Context context, WeatherManager.WeatherData data,
@@ -61,17 +61,14 @@ public class WeatherForecastDialog extends Dialog {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
 
-        LinearLayout outer = new LinearLayout(getContext());
-        outer.setOrientation(LinearLayout.VERTICAL);
-        outer.setGravity(Gravity.CENTER);
-        outer.setBackgroundColor(0xE605070D);
-        outer.setPadding(dp(44), dp(26), dp(44), dp(26));
+        FrameLayout scrim = new FrameLayout(getContext());
+        scrim.setBackgroundColor(0xD805070C);
+        scrim.setPadding(dp(64), dp(36), dp(64), dp(36));
 
+        // Floating Apple TV glass weather card
         LinearLayout card = new LinearLayout(getContext());
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(30), dp(24), dp(30), dp(24));
-
-        // Subtle Apple Weather-style vertical atmospheric gradient inside the OLED glass card
+        card.setPadding(dp(34), dp(26), dp(34), dp(24));
         GradientDrawable cardBg = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 skyPaletteForCondition(data.condition, data.isDay)
@@ -80,89 +77,109 @@ public class WeatherForecastDialog extends Dialog {
         cardBg.setStroke(dp(1), 0x2BFFFFFF);
         card.setBackground(cardBg);
 
-        // --- 1. Hero Header ---
+        // --- 1. TOP HERO SECTION ---
         LinearLayout top = new LinearLayout(getContext());
         top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setGravity(Gravity.TOP);
 
-        TextView symHero = new TextView(getContext());
-        symHero.setText(data.getSymbol());
-        symHero.setTextColor(colorForCondition(data.condition));
-        symHero.setTextSize(TypedValue.COMPLEX_UNIT_SP, 42);
-        top.addView(symHero);
+        // Left: City + icon, huge thin temp, Clear, H/L
+        LinearLayout heroLeft = new LinearLayout(getContext());
+        heroLeft.setOrientation(LinearLayout.VERTICAL);
 
-        TextView bigTemp = new TextView(getContext());
-        bigTemp.setText(data.formatTemp(useFahrenheit));
-        bigTemp.setTextColor(0xFFF8FAFC);
-        bigTemp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 52);
-        bigTemp.setTypeface(TF_THIN);
-        LinearLayout.LayoutParams tempLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tempLp.leftMargin = dp(14);
-        top.addView(bigTemp, tempLp);
-
-        LinearLayout meta = new LinearLayout(getContext());
-        meta.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        metaLp.leftMargin = dp(22);
+        LinearLayout cityRow = new LinearLayout(getContext());
+        cityRow.setOrientation(LinearLayout.HORIZONTAL);
+        cityRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView cityTv = new TextView(getContext());
         cityTv.setText(TextUtils.isEmpty(data.city) ? "Local Weather" : data.city);
         cityTv.setTextColor(0xFFF8FAFC);
-        cityTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        cityTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         cityTv.setTypeface(TF_MEDIUM);
-        meta.addView(cityTv);
+        cityRow.addView(cityTv);
 
-        String hiLoStr = "";
+        WeatherIconView heroIcon = new WeatherIconView(getContext());
+        heroIcon.setWeather(data.weatherCode, data.isDay, data.windKmh);
+        LinearLayout.LayoutParams hiLp = new LinearLayout.LayoutParams(dp(26), dp(26));
+        hiLp.leftMargin = dp(8);
+        cityRow.addView(heroIcon, hiLp);
+        heroLeft.addView(cityRow);
+
+        TextView bigTemp = new TextView(getContext());
+        bigTemp.setText(data.formatTemp(useFahrenheit));
+        bigTemp.setTextColor(0xFFF8FAFC);
+        bigTemp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 56);
+        bigTemp.setTypeface(TF_THIN);
+        bigTemp.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams btLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        btLp.topMargin = dp(2);
+        heroLeft.addView(bigTemp, btLp);
+
+        TextView condTv = new TextView(getContext());
+        condTv.setText(data.getLabel());
+        condTv.setTextColor(0xFF7DD3FC);
+        condTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        condTv.setTypeface(TF_MEDIUM);
+        heroLeft.addView(condTv);
+
         if (!data.daily.isEmpty()) {
             WeatherManager.DayPoint today = data.daily.get(0);
-            hiLoStr = "  ·  H:" + WeatherManager.WeatherData.formatTempC(today.maxC, useFahrenheit)
-                    + "  L:" + WeatherManager.WeatherData.formatTempC(today.minC, useFahrenheit);
+            TextView hlTv = new TextView(getContext());
+            hlTv.setText("H:" + WeatherManager.WeatherData.formatTempC(today.maxC, useFahrenheit)
+                    + "  L:" + WeatherManager.WeatherData.formatTempC(today.minC, useFahrenheit));
+            hlTv.setTextColor(0x99CBD5E1);
+            hlTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            hlTv.setTypeface(TF_REGULAR);
+            heroLeft.addView(hlTv);
         }
-        TextView condTv = new TextView(getContext());
-        condTv.setText(data.getLabel() + hiLoStr);
-        condTv.setTextColor(0xCCCBD5E1);
-        condTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        condTv.setTypeface(TF_REGULAR);
-        meta.addView(condTv);
 
-        top.addView(meta, metaLp);
+        top.addView(heroLeft, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // Quick current metric pills (Feels Like, Humidity, Wind, UV)
+        // Right: 4 frosted metric tiles + subtle refresh chip
+        LinearLayout rightTop = new LinearLayout(getContext());
+        rightTop.setOrientation(LinearLayout.VERTICAL);
+        rightTop.setGravity(Gravity.END);
+
         LinearLayout metricsRow = new LinearLayout(getContext());
         metricsRow.setOrientation(LinearLayout.HORIZONTAL);
         metricsRow.setGravity(Gravity.CENTER_VERTICAL);
-        addMetricPill(metricsRow, "FEELS LIKE", WeatherManager.WeatherData.formatTempC(data.feelsLikeC, useFahrenheit));
-        if (data.humidityPct >= 0) {
-            addMetricPill(metricsRow, "HUMIDITY", data.humidityPct + "%");
-        }
-        addMetricPill(metricsRow, "WIND", data.formatWind(useFahrenheit));
-        if (data.uvIndex >= 0f) {
-            addMetricPill(metricsRow, "UV INDEX", String.format(Locale.US, "%.0f", data.uvIndex));
-        }
-        LinearLayout.LayoutParams metricsLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        metricsLp.rightMargin = dp(16);
-        top.addView(metricsRow, metricsLp);
 
-        View refreshBtn = buildActionChip("Refresh", () -> {
+        addMetricTile(metricsRow, "FEELS LIKE", WeatherManager.WeatherData.formatTempC(data.feelsLikeC, useFahrenheit));
+        if (data.humidityPct >= 0) {
+            addMetricTile(metricsRow, "HUMIDITY", data.humidityPct + "%");
+        }
+        addMetricTile(metricsRow, "WIND", data.formatWind(useFahrenheit));
+        String uvSunVal = buildUvSunsetSummary();
+        if (!TextUtils.isEmpty(uvSunVal)) {
+            addMetricTile(metricsRow, "UV & SUNSET", uvSunVal);
+        }
+        rightTop.addView(metricsRow);
+
+        LinearLayout actionsRow = new LinearLayout(getContext());
+        actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionsRow.setGravity(Gravity.END);
+        LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        arLp.topMargin = dp(10);
+
+        actionsRow.addView(buildActionChip("↻ Refresh", () -> {
             dismiss();
             if (onRefresh != null) onRefresh.run();
-        });
-        top.addView(refreshBtn);
-
+        }));
         View closeBtn = buildActionChip("Close", this::dismiss);
-        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
-        closeLp.leftMargin = dp(8);
-        top.addView(closeBtn, closeLp);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+        cLp.leftMargin = dp(8);
+        actionsRow.addView(closeBtn, cLp);
+        rightTop.addView(actionsRow, arLp);
 
+        top.addView(rightTop);
         card.addView(top, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // --- 2. Clickable 7-Day Forecast Strip ---
+        // --- 2. 7-DAY FORECAST STRIP ---
         if (!data.daily.isEmpty()) {
-            card.addView(buildSectionLabel("7-DAY FORECAST  ·  SELECT A DAY FOR HOURLY BREAKDOWN"));
+            card.addView(buildSectionLabel("7-DAY FORECAST"));
 
             float weekMin = Float.MAX_VALUE;
             float weekMax = -Float.MAX_VALUE;
@@ -198,52 +215,49 @@ public class WeatherForecastDialog extends Dialog {
                 day.setTypeface(TF_MEDIUM);
                 col.addView(day);
 
-                WeatherManager.Condition dayCond = WeatherManager.WeatherData.mapCondition(dpItem.weatherCode, dpItem.windMaxKmh, true);
-                TextView sym = new TextView(getContext());
-                sym.setText(WeatherManager.WeatherData.symbolForCode(dpItem.weatherCode, true, dpItem.windMaxKmh));
-                sym.setTextColor(colorForCondition(dayCond));
-                sym.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-                LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                sLp.topMargin = dp(4);
-                col.addView(sym, sLp);
+                WeatherIconView icon = new WeatherIconView(getContext());
+                icon.setWeather(dpItem.weatherCode, true, dpItem.windMaxKmh);
+                LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+                iLp.topMargin = dp(6);
+                iLp.bottomMargin = dp(4);
+                col.addView(icon, iLp);
 
                 TextView rain = new TextView(getContext());
-                rain.setText(dpItem.precipPct >= 15 ? (dpItem.precipPct + "%") : " ");
-                rain.setTextColor(0xFF38BDF8);
+                rain.setText(dpItem.precipPct >= 10 ? (dpItem.precipPct + "%") : "—");
+                rain.setTextColor(dpItem.precipPct >= 10 ? 0xFF60A5FA : 0x55CBD5E1);
                 rain.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
                 rain.setTypeface(TF_MEDIUM);
                 col.addView(rain);
 
-                // Apple Weather-style horizontal temperature range bar
-                col.addView(buildRangeBar(dpItem.minC, dpItem.maxC, weekMin, weekSpan));
-
-                LinearLayout hiLoRow = new LinearLayout(getContext());
-                hiLoRow.setOrientation(LinearLayout.HORIZONTAL);
-                hiLoRow.setGravity(Gravity.CENTER);
+                // Inline Apple Weather range row: 31° [===] 52°
+                LinearLayout rangeRow = new LinearLayout(getContext());
+                rangeRow.setOrientation(LinearLayout.HORIZONTAL);
+                rangeRow.setGravity(Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams rrLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rrLp.topMargin = dp(8);
 
                 TextView loTv = new TextView(getContext());
                 loTv.setText(WeatherManager.WeatherData.formatTempC(dpItem.minC, useFahrenheit));
-                loTv.setTextColor(0x88CBD5E1);
-                loTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                loTv.setTextColor(0x99CBD5E1);
+                loTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
                 loTv.setTypeface(TF_REGULAR);
-                hiLoRow.addView(loTv);
+                rangeRow.addView(loTv);
 
-                TextView sepTv = new TextView(getContext());
-                sepTv.setText("  ");
-                hiLoRow.addView(sepTv);
+                View bar = buildRangeBar(dpItem.minC, dpItem.maxC, weekMin, weekSpan);
+                LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, dp(4), 1f);
+                bLp.leftMargin = dp(5);
+                bLp.rightMargin = dp(5);
+                rangeRow.addView(bar, bLp);
 
                 TextView hiTv = new TextView(getContext());
                 hiTv.setText(WeatherManager.WeatherData.formatTempC(dpItem.maxC, useFahrenheit));
                 hiTv.setTextColor(0xFFF8FAFC);
-                hiTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                hiTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
                 hiTv.setTypeface(TF_MEDIUM);
-                hiLoRow.addView(hiTv);
+                rangeRow.addView(hiTv);
 
-                LinearLayout.LayoutParams hlLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                hlLp.topMargin = dp(6);
-                col.addView(hiLoRow, hlLp);
+                col.addView(rangeRow, rrLp);
 
                 col.setOnClickListener(v -> selectDay(idx));
                 col.setOnFocusChangeListener((v, hasFocus) -> {
@@ -259,50 +273,59 @@ public class WeatherForecastDialog extends Dialog {
                 dayCardBgs.add(bg);
 
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                if (i > 0) lp.leftMargin = dp(8);
+                if (i > 0) lp.leftMargin = dp(9);
                 dayRow.addView(col, lp);
             }
             card.addView(dayRow, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
-        // --- 3. Selected Day Hourly Forecast Header + Details ---
+        // --- 3. SELECTED DAY HOURLY SPLINE PANEL ---
         LinearLayout hourlyHeaderRow = new LinearLayout(getContext());
         hourlyHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
         hourlyHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams hhLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hhLp.topMargin = dp(18);
-        hhLp.bottomMargin = dp(10);
+        hhLp.bottomMargin = dp(8);
 
         hourlyHeaderView = new TextView(getContext());
-        hourlyHeaderView.setTextColor(0x9993C5FD);
-        hourlyHeaderView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        hourlyHeaderView.setTextColor(0x99CBD5E1);
+        hourlyHeaderView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
         hourlyHeaderView.setLetterSpacing(0.16f);
         hourlyHeaderView.setTypeface(TF_MEDIUM);
         hourlyHeaderRow.addView(hourlyHeaderView, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         dayMetaView = new TextView(getContext());
-        dayMetaView.setTextColor(0x99CBD5E1);
+        dayMetaView.setTextColor(0x88CBD5E1);
         dayMetaView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         dayMetaView.setTypeface(TF_REGULAR);
         hourlyHeaderRow.addView(dayMetaView);
         card.addView(hourlyHeaderRow, hhLp);
 
+        FrameLayout splineGlass = new FrameLayout(getContext());
+        GradientDrawable splineBg = new GradientDrawable();
+        splineBg.setCornerRadius(dp(18));
+        splineBg.setColor(0x16FFFFFF);
+        splineBg.setStroke(dp(1), 0x1EFFFFFF);
+        splineGlass.setBackground(splineBg);
+        splineGlass.setPadding(dp(8), dp(4), dp(8), dp(4));
+
         hourlyScroll = new HorizontalScrollView(getContext());
         hourlyScroll.setHorizontalScrollBarEnabled(false);
-        hourlyRow = new LinearLayout(getContext());
-        hourlyRow.setOrientation(LinearLayout.HORIZONTAL);
-        hourlyScroll.addView(hourlyRow, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        card.addView(hourlyScroll, new LinearLayout.LayoutParams(
+        hourlySplineView = new HourlySplineView(getContext());
+        hourlyScroll.addView(hourlySplineView, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(148)));
+        splineGlass.addView(hourlyScroll, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, dp(148)));
+
+        card.addView(splineGlass, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        outer.addView(card, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        setContentView(outer);
+        scrim.addView(card, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        setContentView(scrim);
 
         Window window = getWindow();
         if (window != null) {
@@ -315,9 +338,22 @@ public class WeatherForecastDialog extends Dialog {
             selectDay(0);
             dayCards.get(0).post(() -> dayCards.get(0).requestFocus());
         } else {
-            renderHourlyList("HOURLY FORECAST", "", data.hourly);
+            hourlyHeaderView.setText("HOURLY FORECAST");
+            hourlySplineView.setHours(data.hourly, useFahrenheit);
             closeBtn.post(closeBtn::requestFocus);
         }
+    }
+
+    private String buildUvSunsetSummary() {
+        StringBuilder sb = new StringBuilder();
+        if (data.uvIndex >= 0f) {
+            sb.append("UV ").append(Math.round(data.uvIndex));
+        }
+        if (!data.daily.isEmpty() && !TextUtils.isEmpty(data.daily.get(0).sunsetLabel)) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append("Sunset ").append(data.daily.get(0).sunsetLabel);
+        }
+        return sb.toString();
     }
 
     private void selectDay(int idx) {
@@ -326,26 +362,28 @@ public class WeatherForecastDialog extends Dialog {
         updateDayCardStyles();
 
         WeatherManager.DayPoint d = data.daily.get(idx);
-        String header = d.fullDayLabel.toUpperCase(Locale.US) + "  ·  HOURLY FORECAST";
-        StringBuilder meta = new StringBuilder();
-        if (!TextUtils.isEmpty(d.sunriseLabel)) meta.append("☀ ").append(d.sunriseLabel);
-        if (!TextUtils.isEmpty(d.sunsetLabel)) {
-            if (meta.length() > 0) meta.append("   ");
-            meta.append("☾ ").append(d.sunsetLabel);
+        if (hourlyHeaderView != null) {
+            hourlyHeaderView.setText(d.fullDayLabel.toUpperCase(Locale.US) + "  ·  HOURLY");
         }
-        if (d.uvMax > 0.5f) {
-            if (meta.length() > 0) meta.append("   ·   ");
-            meta.append("UV ").append(Math.round(d.uvMax));
+        if (dayMetaView != null) {
+            StringBuilder meta = new StringBuilder();
+            if (!TextUtils.isEmpty(d.sunriseLabel)) meta.append("Sunrise ").append(d.sunriseLabel);
+            if (!TextUtils.isEmpty(d.sunsetLabel)) {
+                if (meta.length() > 0) meta.append("  ·  ");
+                meta.append("Sunset ").append(d.sunsetLabel);
+            }
+            if (d.uvMax > 0.5f) {
+                if (meta.length() > 0) meta.append("  ·  ");
+                meta.append("UV ").append(Math.round(d.uvMax));
+            }
+            dayMetaView.setText(meta.toString());
         }
-        if (d.windMaxKmh > 0f) {
-            if (meta.length() > 0) meta.append("   ·   ");
-            String windStr = useFahrenheit
-                    ? Math.round(d.windMaxKmh * 0.621371f) + " mph"
-                    : Math.round(d.windMaxKmh) + " km/h";
-            meta.append("Wind ").append(windStr);
+        if (hourlySplineView != null) {
+            hourlySplineView.setHours(d.hours, useFahrenheit);
         }
-        renderHourlyList(header, meta.toString(), d.hours);
-        if (hourlyScroll != null) hourlyScroll.scrollTo(0, 0);
+        if (hourlyScroll != null) {
+            hourlyScroll.scrollTo(0, 0);
+        }
     }
 
     private void updateDayCardStyles() {
@@ -354,226 +392,115 @@ public class WeatherForecastDialog extends Dialog {
             boolean focused = dayCards.get(i).hasFocus();
             GradientDrawable bg = dayCardBgs.get(i);
             if (focused) {
-                bg.setColor(0x336C8CFF);
-                bg.setStroke(dp(2), 0xCCFFFFFF);
+                bg.setColor(0x30FFFFFF);
+                bg.setStroke(dp(2), 0xE6FFFFFF);
             } else if (selected) {
-                bg.setColor(0x286C8CFF);
-                bg.setStroke(dp(1), 0x8893C5FD);
+                bg.setColor(0x22FFFFFF);
+                bg.setStroke(dp(1), 0x88FFFFFF);
             } else {
-                bg.setColor(0x10FFFFFF);
+                bg.setColor(0x12FFFFFF);
                 bg.setStroke(dp(1), 0x1AFFFFFF);
             }
-        }
-    }
-
-    private void renderHourlyList(String header, String meta, List<WeatherManager.HourPoint> hours) {
-        if (hourlyHeaderView != null) hourlyHeaderView.setText(header);
-        if (dayMetaView != null) dayMetaView.setText(meta);
-        if (hourlyRow == null) return;
-        hourlyRow.removeAllViews();
-
-        if (hours == null || hours.isEmpty()) {
-            TextView empty = new TextView(getContext());
-            empty.setText("Hourly details unavailable for this day");
-            empty.setTextColor(0x88CBD5E1);
-            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            empty.setPadding(dp(8), dp(16), dp(8), dp(16));
-            hourlyRow.addView(empty);
-            return;
-        }
-
-        float dayMin = Float.MAX_VALUE;
-        float dayMax = -Float.MAX_VALUE;
-        for (WeatherManager.HourPoint hp : hours) {
-            if (hp.tempC < dayMin) dayMin = hp.tempC;
-            if (hp.tempC > dayMax) dayMax = hp.tempC;
-        }
-        float span = Math.max(1f, dayMax - dayMin);
-
-        for (int i = 0; i < hours.size(); i++) {
-            WeatherManager.HourPoint hp = hours.get(i);
-            LinearLayout col = new LinearLayout(getContext());
-            col.setOrientation(LinearLayout.VERTICAL);
-            col.setGravity(Gravity.CENTER_HORIZONTAL);
-            col.setPadding(dp(10), dp(12), dp(10), dp(12));
-            col.setFocusable(true);
-            col.setClickable(false);
-
-            final boolean isNow = "Now".equals(hp.timeLabel);
-            final GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(dp(14));
-            bg.setColor(isNow ? 0x2438BDF8 : 0x10FFFFFF);
-            bg.setStroke(dp(1), isNow ? 0x6638BDF8 : 0x14FFFFFF);
-            col.setBackground(bg);
-
-            col.setOnFocusChangeListener((v, hasFocus) -> {
-                bg.setColor(hasFocus ? 0x2BFFFFFF : (isNow ? 0x2438BDF8 : 0x10FFFFFF));
-                bg.setStroke(dp(hasFocus ? 2 : 1), hasFocus ? 0xCCFFFFFF : (isNow ? 0x6638BDF8 : 0x14FFFFFF));
-            });
-
-            TextView t = new TextView(getContext());
-            t.setText(hp.timeLabel);
-            t.setTextColor(isNow ? 0xFF7DD3FC : 0xAACBD5E1);
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            t.setTypeface(TF_MEDIUM);
-            col.addView(t);
-
-            WeatherManager.Condition hCond = WeatherManager.WeatherData.mapCondition(hp.weatherCode, hp.windKmh, hp.isDay);
-            TextView sym = new TextView(getContext());
-            sym.setText(WeatherManager.WeatherData.symbolForCode(hp.weatherCode, hp.isDay, hp.windKmh));
-            sym.setTextColor(colorForCondition(hCond));
-            sym.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            sLp.topMargin = dp(4);
-            col.addView(sym, sLp);
-
-            TextView rain = new TextView(getContext());
-            rain.setText(hp.precipPct >= 15 ? (hp.precipPct + "%") : " ");
-            rain.setTextColor(0xFF38BDF8);
-            rain.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-            rain.setTypeface(TF_MEDIUM);
-            col.addView(rain);
-
-            // Mini vertical temperature level bar
-            float norm = (hp.tempC - dayMin) / span;
-            FrameLayout barHolder = new FrameLayout(getContext());
-            View bar = new View(getContext());
-            GradientDrawable barBg = new GradientDrawable();
-            barBg.setCornerRadius(dp(3));
-            barBg.setColor(tempColor(hp.tempC));
-            bar.setBackground(barBg);
-            int barH = dp(8 + Math.round(norm * 24));
-            barHolder.addView(bar, new FrameLayout.LayoutParams(dp(5), barH, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
-            LinearLayout.LayoutParams bhLp = new LinearLayout.LayoutParams(dp(16), dp(34));
-            bhLp.topMargin = dp(4);
-            bhLp.bottomMargin = dp(6);
-            col.addView(barHolder, bhLp);
-
-            TextView temp = new TextView(getContext());
-            temp.setText(WeatherManager.WeatherData.formatTempC(hp.tempC, useFahrenheit));
-            temp.setTextColor(0xFFF8FAFC);
-            temp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-            temp.setTypeface(TF_MEDIUM);
-            col.addView(temp);
-
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(74), ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (i > 0) lp.leftMargin = dp(8);
-            hourlyRow.addView(col, lp);
         }
     }
 
     private View buildRangeBar(float dayMin, float dayMax, float weekMin, float weekSpan) {
         FrameLayout track = new FrameLayout(getContext());
         GradientDrawable trackBg = new GradientDrawable();
-        trackBg.setColor(0x26FFFFFF);
-        trackBg.setCornerRadius(dp(3));
+        trackBg.setColor(0x28FFFFFF);
+        trackBg.setCornerRadius(dp(2));
         track.setBackground(trackBg);
 
-        float startFrac = Math.max(0f, Math.min(0.85f, (dayMin - weekMin) / weekSpan));
-        float endFrac = Math.max(startFrac + 0.15f, Math.min(1f, (dayMax - weekMin) / weekSpan));
+        float startFrac = Math.max(0f, Math.min(0.80f, (dayMin - weekMin) / weekSpan));
+        float endFrac = Math.max(startFrac + 0.20f, Math.min(1f, (dayMax - weekMin) / weekSpan));
 
         View fill = new View(getContext());
         GradientDrawable fillBg = new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
                 new int[]{tempColor(dayMin), tempColor(dayMax)}
         );
-        fillBg.setCornerRadius(dp(3));
+        fillBg.setCornerRadius(dp(2));
         fill.setBackground(fillBg);
 
-        int totalW = dp(84);
-        int leftPx = Math.round(totalW * startFrac);
-        int widthPx = Math.max(dp(12), Math.round(totalW * (endFrac - startFrac)));
-        FrameLayout.LayoutParams fLp = new FrameLayout.LayoutParams(widthPx, dp(5));
-        fLp.leftMargin = leftPx;
-        track.addView(fill, fLp);
-
-        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(totalW, dp(5));
-        tLp.topMargin = dp(6);
-        track.setLayoutParams(tLp);
+        track.post(() -> {
+            int w = track.getWidth();
+            if (w <= 0) return;
+            int left = Math.round(w * startFrac);
+            int width = Math.max(dp(10), Math.round(w * (endFrac - startFrac)));
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(width, dp(4));
+            lp.leftMargin = left;
+            fill.setLayoutParams(lp);
+        });
+        track.addView(fill, new FrameLayout.LayoutParams(dp(18), dp(4)));
         return track;
     }
 
-    private void addMetricPill(LinearLayout parent, String label, String value) {
-        LinearLayout pill = new LinearLayout(getContext());
-        pill.setOrientation(LinearLayout.VERTICAL);
-        pill.setGravity(Gravity.CENTER);
-        pill.setPadding(dp(12), dp(8), dp(12), dp(8));
+    private void addMetricTile(LinearLayout parent, String label, String value) {
+        LinearLayout tile = new LinearLayout(getContext());
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setPadding(dp(14), dp(10), dp(14), dp(10));
         GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(12));
-        bg.setColor(0x14FFFFFF);
-        bg.setStroke(dp(1), 0x1EFFFFFF);
-        pill.setBackground(bg);
+        bg.setCornerRadius(dp(14));
+        bg.setColor(0x16FFFFFF);
+        bg.setStroke(dp(1), 0x22FFFFFF);
+        tile.setBackground(bg);
 
         TextView lbl = new TextView(getContext());
         lbl.setText(label);
-        lbl.setTextColor(0x77CBD5E1);
+        lbl.setTextColor(0x80CBD5E1);
         lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
         lbl.setLetterSpacing(0.10f);
         lbl.setTypeface(TF_MEDIUM);
-        pill.addView(lbl);
+        tile.addView(lbl);
 
         TextView val = new TextView(getContext());
         val.setText(value);
         val.setTextColor(0xFFF8FAFC);
-        val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         val.setTypeface(TF_MEDIUM);
-        pill.addView(val);
+        LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vLp.topMargin = dp(2);
+        tile.addView(val, vLp);
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        if (parent.getChildCount() > 0) lp.leftMargin = dp(8);
-        parent.addView(pill, lp);
+        if (parent.getChildCount() > 0) lp.leftMargin = dp(10);
+        parent.addView(tile, lp);
     }
 
     private static int[] skyPaletteForCondition(WeatherManager.Condition c, boolean isDay) {
         if (!isDay || c == WeatherManager.Condition.CLEAR_NIGHT) {
-            return new int[]{0xFF0C1428, 0xFF0A0D18};
+            return new int[]{0xF0151C2E, 0xF50B0F1A};
         }
         if (c == WeatherManager.Condition.SUN) {
-            return new int[]{0xFF1A1E32, 0xFF0D101B};
+            return new int[]{0xF01C2236, 0xF50E121E};
         }
         if (c == WeatherManager.Condition.RAIN || c == WeatherManager.Condition.STORM) {
-            return new int[]{0xFF111A2B, 0xFF090D16};
+            return new int[]{0xF0141B29, 0xF50B0F18};
         }
-        if (c == WeatherManager.Condition.SNOW) {
-            return new int[]{0xFF152033, 0xFF0B101C};
-        }
-        return new int[]{0xFF131926, 0xFF0B0E17};
-    }
-
-    private static int colorForCondition(WeatherManager.Condition c) {
-        if (c == null) return 0xFFE2E8F0;
-        switch (c) {
-            case SUN: return 0xFFFBBF24;
-            case CLEAR_NIGHT: return 0xFFE2E8F0;
-            case RAIN: return 0xFF38BDF8;
-            case STORM: return 0xFFC084FC;
-            case SNOW: return 0xFFBAE6FD;
-            case WIND: return 0xFF5EEAD4;
-            default: return 0xFFCBD5E1;
-        }
+        return new int[]{0xF0171D2C, 0xF50C101B};
     }
 
     private static int tempColor(float tempC) {
-        if (tempC <= 0f) return 0xFF38BDF8;    // freezing blue
-        if (tempC <= 10f) return 0xFF60A5FA;   // cool sky
-        if (tempC <= 18f) return 0xFF34D399;   // mild emerald
-        if (tempC <= 26f) return 0xFFFBBF24;   // warm amber
-        return 0xFFFB7185;                     // hot coral
+        if (tempC <= 0f) return 0xFF38BDF8;
+        if (tempC <= 10f) return 0xFF60A5FA;
+        if (tempC <= 18f) return 0xFF34D399;
+        if (tempC <= 26f) return 0xFFFBBF24;
+        return 0xFFFB7185;
     }
 
     private TextView buildSectionLabel(String text) {
         TextView tv = new TextView(getContext());
         tv.setText(text);
-        tv.setTextColor(0x9993C5FD);
+        tv.setTextColor(0x99CBD5E1);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
         tv.setLetterSpacing(0.16f);
         tv.setTypeface(TF_MEDIUM);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(18);
-        lp.bottomMargin = dp(10);
+        lp.topMargin = dp(16);
+        lp.bottomMargin = dp(8);
         tv.setLayoutParams(lp);
         return tv;
     }
@@ -581,26 +508,26 @@ public class WeatherForecastDialog extends Dialog {
     private View buildActionChip(String label, Runnable action) {
         TextView tv = new TextView(getContext());
         tv.setText(label);
-        tv.setTextColor(0xFFE2E8F0);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTextColor(0xCCCBD5E1);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         tv.setTypeface(TF_MEDIUM);
         tv.setGravity(Gravity.CENTER);
-        tv.setPadding(dp(16), 0, dp(16), 0);
+        tv.setPadding(dp(12), 0, dp(12), 0);
         tv.setFocusable(true);
         tv.setClickable(true);
-        tv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)));
+        tv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)));
 
         final GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(18));
-        bg.setColor(0x18FFFFFF);
-        bg.setStroke(dp(1), 0x33FFFFFF);
+        bg.setCornerRadius(dp(99));
+        bg.setColor(0x16FFFFFF);
+        bg.setStroke(dp(1), 0x24FFFFFF);
         tv.setBackground(bg);
 
         tv.setOnClickListener(v -> action.run());
         tv.setOnFocusChangeListener((v, hasFocus) -> {
-            bg.setColor(hasFocus ? 0x38FFFFFF : 0x18FFFFFF);
-            bg.setStroke(dp(hasFocus ? 2 : 1), hasFocus ? 0xE6FFFFFF : 0x33FFFFFF);
-            tv.setTextColor(hasFocus ? 0xFFFFFFFF : 0xFFE2E8F0);
+            bg.setColor(hasFocus ? 0x36FFFFFF : 0x16FFFFFF);
+            bg.setStroke(dp(hasFocus ? 2 : 1), hasFocus ? 0xE6FFFFFF : 0x24FFFFFF);
+            tv.setTextColor(hasFocus ? 0xFFFFFFFF : 0xCCCBD5E1);
         });
         return tv;
     }
