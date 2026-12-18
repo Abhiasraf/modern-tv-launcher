@@ -911,14 +911,14 @@ public class MainActivity extends Activity {
         right.addView(updatePill, updLp);
 
         airPlayPill = buildAirPlayPill();
-        LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
-        apLp.rightMargin = dp(10);
-        right.addView(airPlayPill, apLp);
+        right.addView(airPlayPill, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)));
 
         vpnPill = buildVpnPill();
-        right.addView(vpnPill, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)));
+        LinearLayout.LayoutParams vpnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        vpnLp.leftMargin = dp(10);
+        right.addView(vpnPill, vpnLp);
 
         View customizePill = buildTopActionPill("Customize", this::showLauncherSettingsDialog, 0.84f);
         LinearLayout.LayoutParams custLp = new LinearLayout.LayoutParams(
@@ -953,23 +953,24 @@ public class MainActivity extends Activity {
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(dp(14), 0, dp(14), 0);
+        pill.setPadding(dp(12), 0, dp(12), 0);
         pill.setFocusable(true);
         pill.setClickable(true);
         pill.setElevation(dp(10));
 
         airPlayDot = new TextView(this);
         airPlayDot.setText("●");
-        airPlayDot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8);
+        airPlayDot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 7);
         pill.addView(airPlayDot);
 
         airPlayLabel = new TextView(this);
+        airPlayLabel.setText("AirPlay");
         airPlayLabel.setTextColor(0xD8F4F3F8);
         airPlayLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         airPlayLabel.setTypeface(TF_MEDIUM);
         LinearLayout.LayoutParams lblLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lblLp.leftMargin = dp(7);
+        lblLp.leftMargin = dp(6);
         pill.addView(airPlayLabel, lblLp);
 
         airPlayPillBg = createGlassCapsule(0xFF38BDF8);
@@ -978,7 +979,7 @@ public class MainActivity extends Activity {
 
         pill.setOnFocusChangeListener((v, hasFocus) -> {
             airPlayPillBg.setFocused(hasFocus);
-            airPlayLabel.setTextColor(hasFocus ? 0xFFFFFFFF : 0xD8F4F3F8);
+            airPlayLabel.setTextColor(hasFocus ? 0xFFFFFFFF : (prefs.isAirPlayEnabled() ? 0xD8F4F3F8 : 0x77CBD5E1));
             animateScale(v, hasFocus ? 1.05f : 1.0f);
             if (hasFocus) {
                 backdrop.animateTo(prefs.isAirPlayEnabled() ? 0xFF0369A1 : 0xFF991B1B, 0.64f, 0.12f);
@@ -1013,8 +1014,9 @@ public class MainActivity extends Activity {
         if (airPlayDot == null || airPlayLabel == null || airPlayPillBg == null) return;
         boolean on = prefs.isAirPlayEnabled();
         airPlayDot.setTextColor(on ? 0xFF38BDF8 : 0xFFF87171);
-        airPlayLabel.setText(on ? "AirPlay ON" : "AirPlay OFF");
-        airPlayPillBg.setInsetRingColor(on ? 0x6638BDF8 : 0x66F87171);
+        airPlayLabel.setText("AirPlay");
+        airPlayLabel.setTextColor(on ? 0xD8F4F3F8 : 0x77CBD5E1);
+        airPlayPillBg.setInsetRingColor(on ? 0x6638BDF8 : 0x55F87171);
         airPlayPillBg.invalidateSelf();
     }
 
