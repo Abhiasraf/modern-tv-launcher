@@ -360,20 +360,23 @@ public class LauncherSettingsDialog extends Dialog {
                 if (c > 0) row.get(c).setNextFocusLeftId(row.get(c - 1).getId());
                 if (c < row.size() - 1) row.get(c).setNextFocusRightId(row.get(c + 1).getId());
             }
-            // Vertical links between rows (clamped at top and bottom)
+            // Vertical links between rows (clamped at top and bottom; align from right so missing ◀ on row 0 stays aligned)
             List<View> prevRow = (r > 0) ? rowFocusables.get(r - 1) : null;
             List<View> nextRow = (r < rowFocusables.size() - 1) ? rowFocusables.get(r + 1) : null;
             for (int c = 0; c < row.size(); c++) {
                 View v = row.get(c);
+                int fromRight = row.size() - 1 - c;
                 if (prevRow != null) {
-                    View upTarget = prevRow.get(Math.min(c, prevRow.size() - 1));
+                    int targetIdx = Math.max(0, prevRow.size() - 1 - fromRight);
+                    View upTarget = prevRow.get(targetIdx);
                     ensureViewId(upTarget);
                     v.setNextFocusUpId(upTarget.getId());
                 } else {
                     v.setNextFocusUpId(v.getId());
                 }
                 if (nextRow != null) {
-                    View downTarget = nextRow.get(Math.min(c, nextRow.size() - 1));
+                    int targetIdx = Math.max(0, nextRow.size() - 1 - fromRight);
+                    View downTarget = nextRow.get(targetIdx);
                     ensureViewId(downTarget);
                     v.setNextFocusDownId(downTarget.getId());
                 } else {
@@ -398,21 +401,20 @@ public class LauncherSettingsDialog extends Dialog {
                 List<View> single = new ArrayList<>();
                 single.add(child);
                 out.add(single);
-            } else if (child instanceof ViewGroup) {
-                ViewGroup vg = (ViewGroup) child;
-                // Check if this ViewGroup is a horizontal row containing focusable chips
-                List<View> directFocusables = new ArrayList<>();
-                for (int j = 0; j < vg.getChildCount(); j++) {
-                    View grand = vg.getChildAt(j);
+            } else if (child instanceof LinearLayout && ((LinearLayout) child).getOrientation() == LinearLayout.HORIZONTAL) {
+                LinearLayout row = (LinearLayout) child;
+                List<View> rowChips = new ArrayList<>();
+                for (int j = 0; j < row.getChildCount(); j++) {
+                    View grand = row.getChildAt(j);
                     if (grand.getVisibility() == View.VISIBLE && grand.isFocusable()) {
-                        directFocusables.add(grand);
+                        rowChips.add(grand);
                     }
                 }
-                if (!directFocusables.isEmpty()) {
-                    out.add(directFocusables);
-                } else {
-                    collectFocusableRows(vg, out);
+                if (!rowChips.isEmpty()) {
+                    out.add(rowChips);
                 }
+            } else if (child instanceof ViewGroup) {
+                collectFocusableRows((ViewGroup) child, out);
             }
         }
     }
