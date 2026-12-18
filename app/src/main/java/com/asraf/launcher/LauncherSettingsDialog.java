@@ -162,6 +162,7 @@ public class LauncherSettingsDialog extends Dialog {
         for (int i = 0; i < CATEGORIES.length; i++) {
             final int idx = i;
             LinearLayout nav = new LinearLayout(getContext());
+            nav.setId(View.generateViewId());
             nav.setOrientation(LinearLayout.HORIZONTAL);
             nav.setGravity(Gravity.CENTER_VERTICAL);
             nav.setPadding(dp(14), dp(12), dp(14), dp(12));
@@ -205,6 +206,14 @@ public class LauncherSettingsDialog extends Dialog {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             nLp.bottomMargin = dp(6);
             sidebar.addView(nav, nLp);
+        }
+
+        // Lock Up/Down navigation cleanly within the sidebar rail
+        for (int i = 0; i < navItems.size(); i++) {
+            LinearLayout cur = navItems.get(i);
+            cur.setNextFocusUpId(i > 0 ? navItems.get(i - 1).getId() : cur.getId());
+            cur.setNextFocusDownId(i < navItems.size() - 1 ? navItems.get(i + 1).getId() : cur.getId());
+            cur.setNextFocusLeftId(cur.getId());
         }
 
         // Sidebar bottom spacer + hint
@@ -311,6 +320,100 @@ public class LauncherSettingsDialog extends Dialog {
             case 5:
                 buildSystemPane();
                 break;
+        }
+        wireRightPaneFocus();
+    }
+
+    /**
+     * Ensures crisp, predictable tvOS D-pad navigation:
+     * - Pressing Right from the active sidebar tab always lands on the first control in the right pane
+     * - Pressing Left from the leftmost control of ANY row always returns to the active sidebar tab
+     *   (preventing accidental category switches when navigating back to the sidebar)
+     */
+    private void wireRightPaneFocus() {
+        if (activeCategory < 0 || activeCategory >= navItems.size()) return;
+        int activeNavId = navItems.get(activeCategory).getId();
+
+        List<List<View>> rowFocusables = new ArrayList<>();
+        collectFocusableRows(contentPane, rowFocusables);
+
+        if (rowFocusables.isEmpty()) return;
+
+        // Right from active sidebar tab -> first focusable control in right pane
+        View firstControl = rowFocusables.get(0).get(0);
+        ensureViewId(firstControl);
+        navItems.get(activeCategory).setNextFocusRightId(firstControl.getId());
+
+        for (int r = 0; r < rowFocusables.size(); r++) {
+            List<View> row = rowFocusables.get(r);
+            for (int c = 0; c < row.size(); c++) {
+                View v = row.get(c);
+                ensureViewId(v);
+            }
+            // Leftmost item -> always back to active sidebar tab
+            row.get(0).setNextFocusLeftId(activeNavId);
+            // Rightmost item -> stay put
+            View lastInRow = row.get(row.size() - 1);
+            lastInRow.setNextFocusRightId(lastInRow.getId());
+            // Horizontal links within multi-chip rows
+            for (int c = 0; c < row.size(); c++) {
+                if (c > 0) row.get(c).setNextFocusLeftId(row.get(c - 1).getId());
+                if (c < row.size() - 1) row.get(c).setNextFocusRightId(row.get(c + 1).getId());
+            }
+            // Vertical links between rows (clamped at top and bottom)
+            List<View> prevRow = (r > 0) ? rowFocusables.get(r - 1) : null;
+            List<View> nextRow = (r < rowFocusables.size() - 1) ? rowFocusables.get(r + 1) : null;
+            for (int c = 0; c < row.size(); c++) {
+                View v = row.get(c);
+                if (prevRow != null) {
+                    View upTarget = prevRow.get(Math.min(c, prevRow.size() - 1));
+                    ensureViewId(upTarget);
+                    v.setNextFocusUpId(upTarget.getId());
+                } else {
+                    v.setNextFocusUpId(v.getId());
+                }
+                if (nextRow != null) {
+                    View downTarget = nextRow.get(Math.min(c, nextRow.size() - 1));
+                    ensureViewId(downTarget);
+                    v.setNextFocusDownId(downTarget.getId());
+                } else {
+                    v.setNextFocusDownId(v.getId());
+                }
+            }
+        }
+    }
+
+    private static void ensureViewId(View v) {
+        if (v.getId() == View.NO_ID) {
+            v.setId(View.generateViewId());
+        }
+    }
+
+    private static void collectFocusableRows(ViewGroup container, List<List<View>> out) {
+        if (container == null) return;
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View child = container.getChildAt(i);
+            if (child.getVisibility() != View.VISIBLE) continue;
+            if (child.isFocusable()) {
+                List<View> single = new ArrayList<>();
+                single.add(child);
+                out.add(single);
+            } else if (child instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) child;
+                // Check if this ViewGroup is a horizontal row containing focusable chips
+                List<View> directFocusables = new ArrayList<>();
+                for (int j = 0; j < vg.getChildCount(); j++) {
+                    View grand = vg.getChildAt(j);
+                    if (grand.getVisibility() == View.VISIBLE && grand.isFocusable()) {
+                        directFocusables.add(grand);
+                    }
+                }
+                if (!directFocusables.isEmpty()) {
+                    out.add(directFocusables);
+                } else {
+                    collectFocusableRows(vg, out);
+                }
+            }
         }
     }
 
@@ -543,16 +646,27 @@ public class LauncherSettingsDialog extends Dialog {
                     0xFF34D399);
             heroOrderContainer.addView(addRow);
         }
+        wireRightPaneFocus();
     }
 
     private void rebuildUtilOrderList(String focusId) {
         if (utilOrderContainer == null) return;
         utilOrderContainer.removeAllViews();
         List<String> order = prefs.getUtilOrder();
+
+        // Filter out uninstalled preset/ghost apps so only installed apps appear in Customize -> More Apps
+        List<Integer> visibleIndices = new ArrayList<>();
         for (int i = 0; i < order.size(); i++) {
-            final int idx = i;
-            final String id = order.get(i);
-            boolean isDefault = LauncherPrefs.DEFAULT_UTIL_IDS.contains(id);
+            if (isAppInstalledForId(order.get(i))) {
+                visibleIndices.add(i);
+            }
+        }
+
+        for (int vIdx = 0; vIdx < visibleIndices.size(); vIdx++) {
+            final int posInVisible = vIdx;
+            final int orderIdx = visibleIndices.get(vIdx);
+            final String id = order.get(orderIdx);
+            boolean isDefault = LauncherPrefs.DEFAULT_UTIL_IDS.contains(id) || LauncherPrefs.ALT_TV_UTIL_IDS.contains(id);
             String label = resolveUtilDisplayName(id);
             boolean hidden = prefs.isUtilHidden(id);
 
@@ -572,9 +686,10 @@ public class LauncherSettingsDialog extends Dialog {
             name.setTypeface(TF_MEDIUM);
             row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            View leftBtn = buildSmallChip("◀", i > 0, () -> {
-                if (idx > 0) {
-                    Collections.swap(order, idx, idx - 1);
+            View leftBtn = buildSmallChip("◀", posInVisible > 0, () -> {
+                if (posInVisible > 0) {
+                    int prevOrderIdx = visibleIndices.get(posInVisible - 1);
+                    Collections.swap(order, orderIdx, prevOrderIdx);
                     prefs.setUtilOrder(order);
                     listener.onLayoutPrefsChanged();
                     rebuildUtilOrderList(id);
@@ -582,9 +697,10 @@ public class LauncherSettingsDialog extends Dialog {
             });
             row.addView(leftBtn);
 
-            View rightBtn = buildSmallChip("▶", i < order.size() - 1, () -> {
-                if (idx < order.size() - 1) {
-                    Collections.swap(order, idx, idx + 1);
+            View rightBtn = buildSmallChip("▶", posInVisible < visibleIndices.size() - 1, () -> {
+                if (posInVisible < visibleIndices.size() - 1) {
+                    int nextOrderIdx = visibleIndices.get(posInVisible + 1);
+                    Collections.swap(order, orderIdx, nextOrderIdx);
                     prefs.setUtilOrder(order);
                     listener.onLayoutPrefsChanged();
                     rebuildUtilOrderList(id);
@@ -601,10 +717,13 @@ public class LauncherSettingsDialog extends Dialog {
                 });
             } else {
                 actionBtn = buildSmallChip("Remove", true, () -> {
-                    order.remove(idx);
+                    order.remove(orderIdx);
                     prefs.setUtilOrder(order);
                     listener.onLayoutPrefsChanged();
-                    rebuildUtilOrderList(order.isEmpty() ? null : order.get(Math.min(idx, order.size() - 1)));
+                    String nextFocus = (posInVisible + 1 < visibleIndices.size())
+                            ? order.get(visibleIndices.get(posInVisible + 1) - 1)
+                            : (posInVisible > 0 ? order.get(visibleIndices.get(posInVisible - 1)) : null);
+                    rebuildUtilOrderList(nextFocus);
                 });
             }
             row.addView(actionBtn, chipMarginLp());
@@ -623,6 +742,7 @@ public class LauncherSettingsDialog extends Dialog {
                 v -> showUtilAppPicker(),
                 0xFF34D399);
         utilOrderContainer.addView(addUtilRow);
+        wireRightPaneFocus();
     }
 
     // --- DIALOGS & PICKERS (DARK THEME) ---
@@ -1074,7 +1194,7 @@ public class LauncherSettingsDialog extends Dialog {
     }
 
     private View buildAppIconBadge(String id) {
-        String pkg = resolvePackageForId(id);
+        String pkg = findInstalledPackageForId(id);
         if (pkg == null) return null;
         try {
             Drawable icon = getContext().getPackageManager().getApplicationIcon(pkg);
@@ -1092,22 +1212,43 @@ public class LauncherSettingsDialog extends Dialog {
         }
     }
 
-    private static String resolvePackageForId(String id) {
+    private boolean isAppInstalledForId(String id) {
+        return findInstalledPackageForId(id) != null;
+    }
+
+    private String findInstalledPackageForId(String id) {
+        String[] candidates = resolveCandidatePackagesForId(id);
+        if (candidates == null) return null;
+        PackageManager pm = getContext().getPackageManager();
+        for (String pkg : candidates) {
+            try {
+                pm.getPackageInfo(pkg, 0);
+                return pkg;
+            } catch (Exception ignored) {}
+        }
+        return null;
+    }
+
+    private static String[] resolveCandidatePackagesForId(String id) {
         if (id == null) return null;
-        if (id.contains(".")) return id;
+        if (id.contains(".")) return new String[]{id};
         switch (id) {
-            case "smarttube": return "org.smarttube.stable";
-            case "farzietv": return "com.farzie.tv";
-            case "brodystv": return "tv.brodys.free";
-            case "primevideo": return "com.amazon.amazonvideo.livingroom";
-            case "asraftv": return "com.asraf.tv";
-            case "yodesi": return "com.ome.yodesi";
-            case "spotify": return "com.spotify.tv.android";
-            case "netflix": return "com.netflix.ninja";
-            case "youtube": return "com.google.android.youtube.tv";
-            case "adguardvpn": return "com.adguard.vpn";
-            case "surfshark": return "com.surfshark.vpnclient.android";
-            case "playstore": return "com.android.vending";
+            case "smarttube": return new String[]{"org.smarttube.stable", "org.smarttube.beta"};
+            case "farzietv": return new String[]{"com.farzie.tv"};
+            case "brodystv": return new String[]{"tv.brodys.free"};
+            case "primevideo": return new String[]{"com.amazon.amazonvideo.livingroom"};
+            case "asraftv": return new String[]{"com.asraf.tv"};
+            case "yodesi": return new String[]{"com.ome.yodesi"};
+            case "tapovision": return new String[]{"com.tapovision.tv"};
+            case "spotify": return new String[]{"com.spotify.tv.android"};
+            case "netflix": return new String[]{"com.netflix.ninja"};
+            case "youtube": return new String[]{"com.google.android.youtube.tv"};
+            case "einthusan": return new String[]{"com.app.einthusan"};
+            case "aksports": return new String[]{"app.aksports.live"};
+            case "adguardvpn": return new String[]{"com.adguard.vpn"};
+            case "surfshark": return new String[]{"com.surfshark.vpnclient.android"};
+            case "mxplayer": return new String[]{"com.mxtech.videoplayer.pro", "com.mxtech.videoplayer.ad"};
+            case "playstore": return new String[]{"com.android.vending"};
             default: return null;
         }
     }
