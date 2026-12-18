@@ -120,6 +120,10 @@ public class MainActivity extends Activity {
     private TextView vpnLabel;
     private View vpnPill;
     private RefractiveGlassDrawable vpnPillBg;
+    private TextView airPlayDot;
+    private TextView airPlayLabel;
+    private View airPlayPill;
+    private RefractiveGlassDrawable airPlayPillBg;
     private View offlinePill;
     private TextView updatePill;
     private View firstHeroCard;
@@ -585,6 +589,10 @@ public class MainActivity extends Activity {
         backdrop.setGlowEnabled(prefs.isAmbientGlowEnabled());
         backdrop.setTransparentBase(false);
         vpnPill.setVisibility(prefs.isShowVpnPill() ? View.VISIBLE : View.GONE);
+        if (airPlayPill != null) {
+            airPlayPill.setVisibility(prefs.isShowAirPlayPill() ? View.VISIBLE : View.GONE);
+            updateAirPlayPillState();
+        }
         updateClock();
         updateNightDim();
         resetIdleTimer();
@@ -902,6 +910,12 @@ public class MainActivity extends Activity {
         updLp.rightMargin = dp(10);
         right.addView(updatePill, updLp);
 
+        airPlayPill = buildAirPlayPill();
+        LinearLayout.LayoutParams apLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        apLp.rightMargin = dp(10);
+        right.addView(airPlayPill, apLp);
+
         vpnPill = buildVpnPill();
         right.addView(vpnPill, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)));
@@ -933,6 +947,75 @@ public class MainActivity extends Activity {
         bar.addView(right, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return bar;
+    }
+
+    private View buildAirPlayPill() {
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(dp(14), 0, dp(14), 0);
+        pill.setFocusable(true);
+        pill.setClickable(true);
+        pill.setElevation(dp(10));
+
+        airPlayDot = new TextView(this);
+        airPlayDot.setText("●");
+        airPlayDot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8);
+        pill.addView(airPlayDot);
+
+        airPlayLabel = new TextView(this);
+        airPlayLabel.setTextColor(0xD8F4F3F8);
+        airPlayLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        airPlayLabel.setTypeface(TF_MEDIUM);
+        LinearLayout.LayoutParams lblLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lblLp.leftMargin = dp(7);
+        pill.addView(airPlayLabel, lblLp);
+
+        airPlayPillBg = createGlassCapsule(0xFF38BDF8);
+        pill.setBackground(airPlayPillBg);
+        updateAirPlayPillState();
+
+        pill.setOnFocusChangeListener((v, hasFocus) -> {
+            airPlayPillBg.setFocused(hasFocus);
+            airPlayLabel.setTextColor(hasFocus ? 0xFFFFFFFF : 0xD8F4F3F8);
+            animateScale(v, hasFocus ? 1.05f : 1.0f);
+            if (hasFocus) {
+                backdrop.animateTo(prefs.isAirPlayEnabled() ? 0xFF0369A1 : 0xFF991B1B, 0.64f, 0.12f);
+            }
+        });
+        pill.setOnClickListener(v -> {
+            boolean next = !prefs.isAirPlayEnabled();
+            prefs.setAirPlayEnabled(next);
+            if (next) {
+                com.asraf.launcher.airplay.EmbeddedAirPlayService.restart(this);
+                Toast.makeText(this, "AirPlay ON · " + prefs.getTvName(), Toast.LENGTH_SHORT).show();
+            } else {
+                com.asraf.launcher.airplay.EmbeddedAirPlayService.stop(this);
+                Toast.makeText(this, "AirPlay OFF", Toast.LENGTH_SHORT).show();
+            }
+            updateAirPlayPillState();
+            if (v.hasFocus()) {
+                backdrop.animateTo(next ? 0xFF0369A1 : 0xFF991B1B, 0.64f, 0.12f);
+            }
+        });
+        pill.setOnLongClickListener(v -> {
+            prefs.setAirPlayEnabled(true);
+            com.asraf.launcher.airplay.EmbeddedAirPlayService.restart(this);
+            updateAirPlayPillState();
+            Toast.makeText(this, "AirPlay refreshed · " + prefs.getTvName(), Toast.LENGTH_SHORT).show();
+            return true;
+        });
+        return pill;
+    }
+
+    private void updateAirPlayPillState() {
+        if (airPlayDot == null || airPlayLabel == null || airPlayPillBg == null) return;
+        boolean on = prefs.isAirPlayEnabled();
+        airPlayDot.setTextColor(on ? 0xFF38BDF8 : 0xFFF87171);
+        airPlayLabel.setText(on ? "AirPlay ON" : "AirPlay OFF");
+        airPlayPillBg.setInsetRingColor(on ? 0x6638BDF8 : 0x66F87171);
+        airPlayPillBg.invalidateSelf();
     }
 
     private View buildVpnPill() {

@@ -31,6 +31,7 @@ public class LauncherPrefs {
 
     private static final String KEY_AMBIENT_GLOW = "ambient_glow";
     private static final String KEY_SHOW_VPN_PILL = "show_vpn_pill";
+    private static final String KEY_SHOW_AIRPLAY_PILL = "show_airplay_pill";
     private static final String KEY_HIDE_UNINSTALLED = "hide_uninstalled";
     private static final String KEY_CLOCK_MODE = "clock_mode"; // 0=auto, 1=12h, 2=24h
     private static final String KEY_AUTO_UPDATE = "auto_update";
@@ -337,6 +338,14 @@ public class LauncherPrefs {
 
     public void setShowVpnPill(boolean value) {
         prefs.edit().putBoolean(KEY_SHOW_VPN_PILL, value).apply();
+    }
+
+    public boolean isShowAirPlayPill() {
+        return prefs.getBoolean(KEY_SHOW_AIRPLAY_PILL, true);
+    }
+
+    public void setShowAirPlayPill(boolean value) {
+        prefs.edit().putBoolean(KEY_SHOW_AIRPLAY_PILL, value).apply();
     }
 
     public boolean isHideUninstalled() {

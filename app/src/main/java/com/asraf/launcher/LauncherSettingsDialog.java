@@ -387,6 +387,11 @@ public class LauncherSettingsDialog extends Dialog {
                     prefs.setShowVpnPill(checked);
                     listener.onDisplayPrefsChanged();
                 }));
+        contentPane.addView(buildToggleRow("Show AirPlay Pill", "Quick AirPlay status & toggle pill in the top bar",
+                prefs.isShowAirPlayPill(), checked -> {
+                    prefs.setShowAirPlayPill(checked);
+                    listener.onDisplayPrefsChanged();
+                }));
         contentPane.addView(buildToggleRow("Hide Uninstalled Apps", "Hide missing More Apps pills instead of dimming them",
                 prefs.isHideUninstalled(), checked -> {
                     prefs.setHideUninstalled(checked);
@@ -423,6 +428,7 @@ public class LauncherSettingsDialog extends Dialog {
                     } else {
                         EmbeddedAirPlayService.stop(getContext());
                     }
+                    listener.onDisplayPrefsChanged();
                 }));
         contentPane.addView(buildChoiceRow("Google Cast (Built-in)", "Managed by Chromecast / Android TV OS in the background",
                 "System", v -> {
