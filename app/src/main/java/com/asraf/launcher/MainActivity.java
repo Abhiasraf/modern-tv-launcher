@@ -1764,7 +1764,6 @@ public class MainActivity extends Activity {
 
     private void refreshAppsAsync() {
         final List<DynamicBinding> snapshot = new ArrayList<>(dynamicBindings);
-        final boolean hideMissing = prefs.isHideUninstalled();
         ioExecutor.execute(() -> {
             PackageManager pm = getPackageManager();
             List<ResolvedAppInfo> results = new ArrayList<>(snapshot.size());
@@ -1829,7 +1828,7 @@ public class MainActivity extends Activity {
                         }
                     }
                     r.binding.iconView.setImageDrawable(r.icon);
-                    if (r.binding.isUtility && hideMissing && !r.installed) {
+                    if (r.binding.isUtility && !r.installed) {
                         r.binding.containerView.setVisibility(View.GONE);
                     } else {
                         r.binding.containerView.setVisibility(View.VISIBLE);

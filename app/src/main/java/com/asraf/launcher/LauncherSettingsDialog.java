@@ -497,11 +497,6 @@ public class LauncherSettingsDialog extends Dialog {
                     prefs.setShowAirPlayPill(checked);
                     listener.onDisplayPrefsChanged();
                 }));
-        contentPane.addView(buildToggleRow("Hide Uninstalled Apps", "Hide missing More Apps pills instead of dimming them",
-                prefs.isHideUninstalled(), checked -> {
-                    prefs.setHideUninstalled(checked);
-                    listener.onLayoutPrefsChanged();
-                }));
         contentPane.addView(buildChoiceRow("Hold Home Button", "Action when holding the remote Home button",
                 holdHomeLabel(prefs.getHoldHomeMode()), valueView -> {
                     int next = (prefs.getHoldHomeMode() + 1) % 3;

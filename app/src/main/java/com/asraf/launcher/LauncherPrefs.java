@@ -349,7 +349,7 @@ public class LauncherPrefs {
     }
 
     public boolean isHideUninstalled() {
-        return prefs.getBoolean(KEY_HIDE_UNINSTALLED, false);
+        return prefs.getBoolean(KEY_HIDE_UNINSTALLED, true);
     }
 
     public void setHideUninstalled(boolean value) {
