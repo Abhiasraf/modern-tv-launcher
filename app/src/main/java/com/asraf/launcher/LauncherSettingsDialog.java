@@ -33,9 +33,11 @@ import com.asraf.launcher.airplay.EmbeddedAirPlayService;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * tvOS-inspired 2-pane OLED frosted-glass customization overlay.
@@ -56,9 +58,10 @@ public class LauncherSettingsDialog extends Dialog {
 
     private static final String[][] CATEGORIES = new String[][]{
             {"▦", "Home Cards", "Customize your Watch Now hero cards (2–4)"},
-            {"⊞", "More Apps", "Manage bottom dock order and visibility"},
+            {"⊞", "More Apps", "Auto-sorted by most used; toggle visibility"},
             {"☀", "Weather", "Location, temperature units, and live effects"},
-            {"◐", "Display", "OLED aesthetics, clock, remote & screensaver"},
+            {"◐", "Display", "Backdrop, OLED aesthetics, clock & screensaver"},
+            {"⌘", "Remote", "Remap remote app buttons & Home hold action"},
             {"◎", "AirPlay & Cast", "Built-in AirPlay 2 receiver & per-TV name"},
             {"↻", "System", "Software updates and factory defaults"},
     };
@@ -66,6 +69,8 @@ public class LauncherSettingsDialog extends Dialog {
     private final LauncherPrefs prefs;
     private final Map<String, String> heroLabels;
     private final Map<String, String> utilLabels;
+    private final Map<String, String[]> utilCatalogPkgs;
+    private final Set<String> heroPkgs;
     private final SettingsChangeListener listener;
 
     private final List<LinearLayout> navItems = new ArrayList<>();
@@ -87,11 +92,15 @@ public class LauncherSettingsDialog extends Dialog {
     public LauncherSettingsDialog(Context context, LauncherPrefs prefs,
                                   Map<String, String> heroLabels,
                                   Map<String, String> utilLabels,
+                                  Map<String, String[]> utilCatalogPkgs,
+                                  Set<String> heroPkgs,
                                   SettingsChangeListener listener) {
         super(context, android.R.style.Theme_DeviceDefault_NoActionBar);
         this.prefs = prefs;
         this.heroLabels = heroLabels;
         this.utilLabels = utilLabels;
+        this.utilCatalogPkgs = utilCatalogPkgs;
+        this.heroPkgs = heroPkgs == null ? new HashSet<>() : heroPkgs;
         this.listener = listener;
     }
 
@@ -315,9 +324,12 @@ public class LauncherSettingsDialog extends Dialog {
                 buildDisplayPane();
                 break;
             case 4:
-                buildAirPlayPane();
+                buildRemotePane();
                 break;
             case 5:
+                buildAirPlayPane();
+                break;
+            case 6:
                 buildSystemPane();
                 break;
         }
@@ -470,6 +482,14 @@ public class LauncherSettingsDialog extends Dialog {
     }
 
     private void buildDisplayPane() {
+        contentPane.addView(buildChoiceRow("Backdrop", "Obsidian (lightest) or the animated Sylva 3D forest",
+                backdropLabel(prefs.getBackdropStyle()), valueView -> {
+                    int next = prefs.getBackdropStyle() == LauncherPrefs.BACKDROP_SYLVA
+                            ? LauncherPrefs.BACKDROP_OBSIDIAN : LauncherPrefs.BACKDROP_SYLVA;
+                    prefs.setBackdropStyle(next);
+                    valueView.setText(backdropLabel(next));
+                    listener.onDisplayPrefsChanged();
+                }));
         contentPane.addView(buildToggleRow("Ambient Focus Glow", "Subtle color aura behind focused card (off = pure OLED black)",
                 prefs.isAmbientGlowEnabled(), checked -> {
                     prefs.setAmbientGlowEnabled(checked);
@@ -497,12 +517,6 @@ public class LauncherSettingsDialog extends Dialog {
                     prefs.setShowAirPlayPill(checked);
                     listener.onDisplayPrefsChanged();
                 }));
-        contentPane.addView(buildChoiceRow("Hold Home Button", "Action when holding the remote Home button",
-                holdHomeLabel(prefs.getHoldHomeMode()), valueView -> {
-                    int next = (prefs.getHoldHomeMode() + 1) % 3;
-                    prefs.setHoldHomeMode(next);
-                    valueView.setText(holdHomeLabel(next));
-                }));
         contentPane.addView(buildChoiceRow("Auto-Start Ambient After", "Start screensaver after inactivity on Home",
                 idleMinutesLabel(prefs.getIdleScreensaverMinutes()), valueView -> {
                     int next = nextIdleMinutes(prefs.getIdleScreensaverMinutes());
@@ -515,6 +529,22 @@ public class LauncherSettingsDialog extends Dialog {
                     int next = nextDurationMinutes(prefs.getScreensaverDurationMinutes());
                     prefs.setScreensaverDurationMinutes(next);
                     valueView.setText(durationMinutesLabel(next));
+                }));
+    }
+
+    private void buildRemotePane() {
+        for (int i = 0; i < LauncherPrefs.REMOTE_BUTTON_KEYS.length; i++) {
+            final int key = LauncherPrefs.REMOTE_BUTTON_KEYS[i];
+            final String name = LauncherPrefs.REMOTE_BUTTON_NAMES[i];
+            contentPane.addView(buildChoiceRow(name, "What this remote button opens (if your remote has it)",
+                    remoteButtonLabel(prefs.getRemoteButtonTarget(key)),
+                    valueView -> showRemoteButtonPicker(key, name, valueView)));
+        }
+        contentPane.addView(buildChoiceRow("Hold Home Button", "Action when holding the remote Home button",
+                holdHomeLabel(prefs.getHoldHomeMode()), valueView -> {
+                    int next = (prefs.getHoldHomeMode() + 1) % 3;
+                    prefs.setHoldHomeMode(next);
+                    valueView.setText(holdHomeLabel(next));
                 }));
     }
 
@@ -649,23 +679,16 @@ public class LauncherSettingsDialog extends Dialog {
     private void rebuildUtilOrderList(String focusId) {
         if (utilOrderContainer == null) return;
         utilOrderContainer.removeAllViews();
-        List<String> order = prefs.getUtilOrder();
-
-        // Filter out uninstalled preset/ghost apps so only installed apps appear in Customize -> More Apps
-        List<Integer> visibleIndices = new ArrayList<>();
-        for (int i = 0; i < order.size(); i++) {
-            if (isAppInstalledForId(order.get(i))) {
-                visibleIndices.add(i);
-            }
-        }
-
-        for (int vIdx = 0; vIdx < visibleIndices.size(); vIdx++) {
-            final int posInVisible = vIdx;
-            final int orderIdx = visibleIndices.get(vIdx);
-            final String id = order.get(orderIdx);
-            boolean isDefault = LauncherPrefs.DEFAULT_UTIL_IDS.contains(id) || LauncherPrefs.ALT_TV_UTIL_IDS.contains(id);
-            String label = resolveUtilDisplayName(id);
-            boolean hidden = prefs.isUtilHidden(id);
+        // Detected automatically: installed TV apps, most launched first. Only visibility is manual.
+        List<MoreAppsResolver.Entry> entries = MoreAppsResolver.resolve(
+                getContext(), prefs, utilCatalogPkgs, heroPkgs, true);
+        int shown = 0;
+        for (MoreAppsResolver.Entry e : entries) {
+            final String id = e.id;
+            final boolean hidden = e.hidden;
+            String label = utilLabels.containsKey(id) ? utilLabels.get(id) : e.label;
+            boolean inRow = !hidden && shown < MoreAppsResolver.MAX_VISIBLE;
+            if (inRow) shown++;
 
             LinearLayout row = buildRowContainer();
 
@@ -677,52 +700,19 @@ public class LauncherSettingsDialog extends Dialog {
             }
 
             TextView name = new TextView(getContext());
-            name.setText(label);
-            name.setTextColor(hidden ? 0x66CBD5E1 : 0xFFF8FAFC);
+            String uses = e.launches == 1 ? "1 launch" : e.launches + " launches";
+            name.setText((inRow ? shown + ".  " : "") + label + "   ·  " + uses
+                    + (!hidden && !inRow ? "  ·  in All Apps" : ""));
+            name.setTextColor(inRow ? 0xFFF8FAFC : 0x66CBD5E1);
             name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             name.setTypeface(TF_MEDIUM);
             row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            View leftBtn = buildSmallChip("◀", posInVisible > 0, () -> {
-                if (posInVisible > 0) {
-                    int prevOrderIdx = visibleIndices.get(posInVisible - 1);
-                    Collections.swap(order, orderIdx, prevOrderIdx);
-                    prefs.setUtilOrder(order);
-                    listener.onLayoutPrefsChanged();
-                    rebuildUtilOrderList(id);
-                }
+            View actionBtn = buildSmallChip(hidden ? "Hidden" : "Shown", true, () -> {
+                prefs.setUtilHidden(id, !hidden);
+                listener.onLayoutPrefsChanged();
+                rebuildUtilOrderList(id);
             });
-            row.addView(leftBtn);
-
-            View rightBtn = buildSmallChip("▶", posInVisible < visibleIndices.size() - 1, () -> {
-                if (posInVisible < visibleIndices.size() - 1) {
-                    int nextOrderIdx = visibleIndices.get(posInVisible + 1);
-                    Collections.swap(order, orderIdx, nextOrderIdx);
-                    prefs.setUtilOrder(order);
-                    listener.onLayoutPrefsChanged();
-                    rebuildUtilOrderList(id);
-                }
-            });
-            row.addView(rightBtn, chipMarginLp());
-
-            View actionBtn;
-            if (isDefault) {
-                actionBtn = buildSmallChip(hidden ? "Hidden" : "Shown", true, () -> {
-                    prefs.setUtilHidden(id, !hidden);
-                    listener.onLayoutPrefsChanged();
-                    rebuildUtilOrderList(id);
-                });
-            } else {
-                actionBtn = buildSmallChip("Remove", true, () -> {
-                    order.remove(orderIdx);
-                    prefs.setUtilOrder(order);
-                    listener.onLayoutPrefsChanged();
-                    String nextFocus = (posInVisible + 1 < visibleIndices.size())
-                            ? order.get(visibleIndices.get(posInVisible + 1) - 1)
-                            : (posInVisible > 0 ? order.get(visibleIndices.get(posInVisible - 1)) : null);
-                    rebuildUtilOrderList(nextFocus);
-                });
-            }
             row.addView(actionBtn, chipMarginLp());
 
             utilOrderContainer.addView(row, rowMarginLp());
@@ -734,7 +724,7 @@ public class LauncherSettingsDialog extends Dialog {
 
         View addUtilRow = buildChoiceRow(
                 "Add App to More Apps",
-                "Pin any installed TV app to the bottom dock",
+                "For apps without a TV icon (TV apps are added automatically)",
                 "+ Add",
                 v -> showUtilAppPicker(),
                 0xFF34D399);
@@ -872,12 +862,68 @@ public class LauncherSettingsDialog extends Dialog {
                     if (!order.contains(pkg)) {
                         order.add(pkg);
                         prefs.setUtilOrder(order);
-                        listener.onLayoutPrefsChanged();
-                        rebuildUtilOrderList(pkg);
                     }
+                    prefs.setUtilHidden(pkg, false);
+                    listener.onLayoutPrefsChanged();
+                    rebuildUtilOrderList(pkg);
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
+    }
+
+    private void showRemoteButtonPicker(int keyCode, String buttonName, TextView valueView) {
+        PackageManager pm = getContext().getPackageManager();
+        Map<String, String> installed = new LinkedHashMap<>();
+        collectLaunchableApps(pm, Intent.CATEGORY_LEANBACK_LAUNCHER, getContext().getPackageName(), installed);
+        collectLaunchableApps(pm, Intent.CATEGORY_LAUNCHER, getContext().getPackageName(), installed);
+        List<Map.Entry<String, String>> sorted = new ArrayList<>(installed.entrySet());
+        Collections.sort(sorted, Comparator.comparing(e -> e.getValue().toLowerCase()));
+
+        List<String> pkgs = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        pkgs.add("");
+        labels.add("TV default (don't remap)");
+        if (HomeButtonService.remoteTargetIntent(getContext(), LauncherPrefs.ANDROID_TV_SETTINGS) != null) {
+            pkgs.add(LauncherPrefs.ANDROID_TV_SETTINGS);
+            labels.add(remoteButtonLabel(LauncherPrefs.ANDROID_TV_SETTINGS));
+        }
+        if (HomeButtonService.remoteTargetIntent(getContext(), LauncherPrefs.ASRAF_TV_LIVE) != null) {
+            pkgs.add(LauncherPrefs.ASRAF_TV_LIVE);
+            labels.add(remoteButtonLabel(LauncherPrefs.ASRAF_TV_LIVE));
+        }
+        for (Map.Entry<String, String> e : sorted) {
+            pkgs.add(e.getKey());
+            labels.add(e.getValue());
+        }
+        int checked = Math.max(0, pkgs.indexOf(prefs.getRemoteButtonTarget(keyCode)));
+
+        darkAlertBuilder()
+                .setTitle(buttonName)
+                .setSingleChoiceItems(labels.toArray(new CharSequence[0]), checked, (dialog, which) -> {
+                    prefs.setRemoteButtonTarget(keyCode, pkgs.get(which));
+                    valueView.setText(remoteButtonLabel(pkgs.get(which)));
+                    dialog.dismiss();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private String remoteButtonLabel(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return "TV default";
+        if (LauncherPrefs.ANDROID_TV_SETTINGS.equals(pkg)) {
+            return "Android TV Settings";
+        }
+        if (LauncherPrefs.ASRAF_TV_LIVE.equals(pkg)) {
+            return HomeButtonService.remoteTargetIntent(getContext(), pkg) != null
+                    ? "Asraf TV · Live TV" : "Not installed";
+        }
+        PackageManager pm = getContext().getPackageManager();
+        try {
+            CharSequence cs = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0));
+            return cs != null && cs.length() > 0 ? cs.toString() : pkg;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "Not installed";
+        }
     }
 
     private static void collectLaunchableApps(PackageManager pm, String category,
@@ -1279,6 +1325,13 @@ public class LauncherSettingsDialog extends Dialog {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(9);
         return lp;
+    }
+
+    private static String backdropLabel(int style) {
+        switch (style) {
+            case LauncherPrefs.BACKDROP_SYLVA: return "Sylva 3D";
+            default: return "Obsidian";
+        }
     }
 
     private static String clockModeLabel(int mode) {

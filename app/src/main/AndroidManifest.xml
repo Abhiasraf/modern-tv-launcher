@@ -22,6 +22,13 @@
         android:required="false" />
 
     <queries>
+        <!-- Remote-button targets that are pages inside an app (Asraf TV's Live TV) or system Settings. -->
+        <intent>
+            <action android:name="com.asraf.tv.action.OPEN_LIVE_TV" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.SETTINGS" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LEANBACK_LAUNCHER" />

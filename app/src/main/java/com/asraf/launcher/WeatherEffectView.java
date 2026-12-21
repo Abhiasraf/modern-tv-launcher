@@ -53,6 +53,17 @@ public class WeatherEffectView extends View {
             {{0f, 0f, 0.96f}, {-0.72f, 0.14f, 0.68f}, {0.70f, 0.16f, 0.68f}}
     };
 
+    private static final int FIREFLY_COUNT = 16;
+    private final float[] ffX = new float[FIREFLY_COUNT];
+    private final float[] ffY = new float[FIREFLY_COUNT];
+    private final float[] ffVx = new float[FIREFLY_COUNT];
+    private final float[] ffVy = new float[FIREFLY_COUNT];
+    private final float[] ffAge = new float[FIREFLY_COUNT];
+    private final float[] ffLife = new float[FIREFLY_COUNT];
+    private final float[] ffPhase = new float[FIREFLY_COUNT];
+    private final float[] ffPulseFreq = new float[FIREFLY_COUNT];
+    private final float[] ffSize = new float[FIREFLY_COUNT];
+
     private final float[] px = new float[PARTICLE_COUNT];
     private final float[] py = new float[PARTICLE_COUNT];
     private final float[] pSpeed = new float[PARTICLE_COUNT];
@@ -133,6 +144,27 @@ public class WeatherEffectView extends View {
             pSize[i] = 0.6f + random.nextFloat() * 1.4f;
             pPhase[i] = random.nextFloat() * 6.283f;
         }
+        for (int i = 0; i < FIREFLY_COUNT; i++) {
+            spawnFirefly(i, true);
+        }
+    }
+
+    private void spawnFirefly(int i, boolean staggerAge) {
+        ffX[i] = 0.08f + random.nextFloat() * 0.84f;
+        ffY[i] = 0.16f + random.nextFloat() * 0.72f;
+        // Slow, lazy upward + sideways drift
+        ffVx[i] = (random.nextFloat() - 0.5f) * 0.012f;
+        ffVy[i] = -(0.004f + random.nextFloat() * 0.009f);
+        ffLife[i] = 9.0f + random.nextFloat() * 8.0f;
+        ffAge[i] = staggerAge ? random.nextFloat() * ffLife[i] : 0f;
+        ffPhase[i] = random.nextFloat() * 6.283f;
+        ffPulseFreq[i] = 0.45f + random.nextFloat() * 0.50f;
+        ffSize[i] = random.nextFloat();
+    }
+
+    private static float smoothstep(float edge0, float edge1, float x) {
+        float t = Math.max(0f, Math.min(1f, (x - edge0) / (edge1 - edge0)));
+        return t * t * (3f - 2f * t);
     }
 
     public void setWeather(WeatherManager.Condition condition, boolean windy) {
@@ -251,11 +283,27 @@ public class WeatherEffectView extends View {
                 }
             }
         } else if (condition == WeatherManager.Condition.SUN) {
-            for (int i = 0; i < 30; i++) {
-                py[i] -= pSpeed[i] * 0.014f * dt;
-                px[i] += (float) Math.sin(elapsedSec * 0.7f + pPhase[i]) * 0.006f * dt;
-                if (py[i] < -0.04f) py[i] = 0.78f;
+            stepFireflies(dt);
+        }
+        if (condition == WeatherManager.Condition.WIND) {
+            stepFireflies(dt);
+        }
+    }
+
+    private void stepFireflies(float dt) {
+        for (int i = 0; i < FIREFLY_COUNT; i++) {
+            ffAge[i] += dt;
+            if (ffAge[i] >= ffLife[i]) {
+                spawnFirefly(i, false);
+                continue;
             }
+            float p = ffPhase[i];
+            // Gentle curved wander layered on top of slow base drift
+            float wanderX = (float) Math.sin(elapsedSec * 0.52f + p) * 0.007f
+                    + (float) Math.cos(elapsedSec * 0.29f + p * 1.7f) * 0.004f;
+            float wanderY = (float) Math.cos(elapsedSec * 0.41f + p * 1.3f) * 0.005f;
+            ffX[i] += (ffVx[i] + wanderX) * dt;
+            ffY[i] += (ffVy[i] + wanderY) * dt;
         }
     }
 
@@ -336,6 +384,7 @@ public class WeatherEffectView extends View {
         int bRose = Math.round(128 - golden * 30);
 
         // 1. Overlapping organic breathing sunlight washes (zero lines, zero harsh edges)
+        rayPaint.setAlpha(255); // gradient alphas are absolute; don't inherit a leftover paint alpha
         for (int i = 0; i < BLOOM_DX.length; i++) {
             float driftX = (float) Math.sin(elapsedSec * (0.22f + i * 0.07f) + i * 2.1f) * w * 0.03f;
             float driftY = (float) Math.cos(elapsedSec * (0.18f + i * 0.06f) + i * 1.7f) * h * 0.025f;
@@ -383,24 +432,42 @@ public class WeatherEffectView extends View {
         canvas.drawRect(0, 0, w, h, rayPaint);
         rayPaint.setShader(null);
 
-        // 3. Delicate warm sunlit bokeh orbs drifting gently in the atmosphere
-        for (int i = 0; i < 14; i++) {
-            float mx = px[i] * w;
-            float my = (0.14f + py[i] * 0.72f) * h;
-            float tw = 0.25f + 0.75f * (float) Math.sin(elapsedSec * (0.60f + (i % 4) * 0.14f) + pPhase[i]);
-            float r = (i < 4) ? (7f + pSize[i] * 5f) : (1.8f + pSize[i] * 1.8f);
-            int aOuter = Math.round(((i < 4) ? 10 : 14) * tw);
-            int aInner = Math.round(((i < 4) ? 16 : 26) * tw);
+        // 3. Organic fireflies & soft sunlit bokeh orbs with smooth fade-in / fade-out lifecycles
+        fillPaint.setAlpha(255); // gradient alphas are absolute; don't inherit a leftover paint alpha
+        for (int i = 0; i < FIREFLY_COUNT; i++) {
+            float lifeT = ffAge[i] / ffLife[i];
+            float fadeIn = smoothstep(0f, 0.22f, lifeT);
+            float fadeOut = smoothstep(0f, 0.28f, 1f - lifeT);
+            float edgeX = smoothstep(0.02f, 0.10f, ffX[i]) * smoothstep(0.02f, 0.10f, 1f - ffX[i]);
+            float edgeY = smoothstep(0.06f, 0.16f, ffY[i]) * smoothstep(0.06f, 0.16f, 1f - ffY[i]);
+            float envelope = fadeIn * fadeOut * edgeX * edgeY;
+            if (envelope <= 0.004f) continue;
+
+            // Smooth bioluminescent breathing curve (always in [0.20, 1.0], never clips or wraps)
+            float rawWave = 0.5f + 0.5f * (float) Math.sin(elapsedSec * ffPulseFreq[i] + ffPhase[i]);
+            float pulse = 0.20f + 0.80f * (rawWave * rawWave);
+            float vis = envelope * pulse;
+
+            float mx = ffX[i] * w;
+            float my = ffY[i] * h;
+            boolean isSoftBokeh = (i < 4);
+            float baseR = isSoftBokeh ? (8.5f + ffSize[i] * 6.5f) : (2.2f + ffSize[i] * 2.2f);
+            float glowR = baseR * (isSoftBokeh ? 2.4f : (2.8f + 0.6f * pulse));
+
+            int aCore = Math.max(0, Math.min(255, Math.round((isSoftBokeh ? 18 : 42) * vis)));
+            int aMid = Math.max(0, Math.min(255, Math.round((isSoftBokeh ? 10 : 18) * vis)));
+            if (aCore <= 0 && aMid <= 0) continue;
+
             fillPaint.setShader(new RadialGradient(
-                    mx, my, r * 2.0f,
+                    mx, my, glowR,
                     new int[]{
-                            Color.argb(aInner, 255, 246, 220),
-                            Color.argb(aOuter, rCore, gCore, bCore),
+                            Color.argb(aCore, 255, 250, 224),
+                            Color.argb(aMid, rCore, gCore, bCore),
                             0x00FDE68A
                     },
-                    new float[]{0f, 0.42f, 1f},
+                    new float[]{0f, isSoftBokeh ? 0.45f : 0.30f, 1f},
                     Shader.TileMode.CLAMP));
-            canvas.drawCircle(mx, my, r * 2.0f, fillPaint);
+            canvas.drawCircle(mx, my, glowR, fillPaint);
         }
         fillPaint.setShader(null);
     }
@@ -420,10 +487,12 @@ public class WeatherEffectView extends View {
                     : Color.argb(alpha, 255, 252, 240));
             canvas.drawCircle(sx, sy, r, fillPaint);
 
-            if (bright && tw > 0.55f) {
-                float fl = r * (3.4f + tw * 2.6f);
+            if (bright && tw > 0.50f) {
+                float glintT = (tw - 0.50f) / 0.50f;
+                glintT = glintT * glintT;
+                float fl = r * (2.6f + glintT * 3.4f);
                 strokePaint.setStrokeWidth(1.0f);
-                strokePaint.setColor(Color.argb(Math.round(alpha * 0.62f), 244, 248, 255));
+                strokePaint.setColor(Color.argb(Math.round(alpha * 0.62f * glintT), 244, 248, 255));
                 canvas.drawLine(sx - fl, sy, sx + fl, sy, strokePaint);
                 canvas.drawLine(sx, sy - fl, sx, sy + fl, strokePaint);
             }
@@ -437,6 +506,7 @@ public class WeatherEffectView extends View {
             float sy2 = h * 0.06f + u * h * 0.15f;
             float fade = (float) Math.sin(u * Math.PI);
             strokePaint.setStrokeWidth(2.2f);
+            strokePaint.setAlpha(255); // gradient alphas are absolute; don't inherit a leftover paint alpha
             strokePaint.setShader(new LinearGradient(
                     sx2, sy2, sx2 + w * 0.075f, sy2 - h * 0.042f,
                     Color.argb(Math.round(218 * fade), 255, 255, 255),
@@ -459,6 +529,7 @@ public class WeatherEffectView extends View {
         float illum = (float) (0.5 * (1.0 - Math.cos(phase * Math.PI * 2.0)));
 
         // Moonlit atmospheric halo
+        fillPaint.setAlpha(255); // gradient alphas are absolute; don't inherit a leftover paint alpha
         fillPaint.setShader(new RadialGradient(
                 mx, my, mr * (4.6f + illum * 2.8f),
                 new int[]{
@@ -534,6 +605,7 @@ public class WeatherEffectView extends View {
                 float lr = lb[2] * sc * 1.18f;
                 int aTop = Math.min(255, Math.round((night ? 0.10f : 0.14f) * densityMul * 255f));
                 int aMid = Math.min(255, Math.round((night ? 0.045f : 0.065f) * densityMul * 255f));
+                fillPaint.setAlpha(255); // gradient alphas are absolute; don't inherit a leftover paint alpha
                 fillPaint.setShader(new RadialGradient(
                         lx, ly - lr * 0.22f, lr,
                         night
@@ -584,6 +656,7 @@ public class WeatherEffectView extends View {
 
     private void drawSnow(Canvas canvas, int w, int h) {
         // Subtle icy horizon frost mist
+        fillPaint.setAlpha(255); // gradient alphas are absolute; don't inherit a leftover paint alpha
         fillPaint.setShader(new LinearGradient(
                 0f, h * 0.76f, 0f, h,
                 0x00DBEAFE, 0x14DBEAFE, Shader.TileMode.CLAMP));
@@ -596,6 +669,7 @@ public class WeatherEffectView extends View {
             float sx = px[i] * w;
             float sy = py[i] * h;
             if (depth == 2) {
+                fillPaint.setAlpha(255); // gradient alphas are absolute; don't inherit a leftover paint alpha
                 fillPaint.setShader(new RadialGradient(
                         sx, sy, rad * 1.4f,
                         new int[]{0x68F8FCFF, 0x30E2F0FF, 0x00E2F0FF},
@@ -617,6 +691,7 @@ public class WeatherEffectView extends View {
             float rx = px[i] * w;
             float ry = py[i] * h + (float) Math.sin(elapsedSec * 2.0f + pPhase[i]) * 12f;
             float len = w * (0.09f + pSize[i] * 0.06f);
+            strokePaint.setAlpha(255); // gradient alphas are absolute; don't inherit a leftover paint alpha
             strokePaint.setShader(new LinearGradient(
                     rx, ry, rx + len, ry,
                     new int[]{0x00E2F2E8, 0x26E2F2E8, 0x00E2F2E8},

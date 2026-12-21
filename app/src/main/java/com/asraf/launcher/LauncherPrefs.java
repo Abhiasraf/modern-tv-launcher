@@ -196,6 +196,15 @@ public class LauncherPrefs {
         prefs.edit().putBoolean("prefer_icon_" + pkg, preferIcon).apply();
     }
 
+    /** How many times the launcher has opened this package (feeds More Apps ordering). */
+    public int getLaunchCount(String pkg) {
+        return prefs.getInt("launch_count_" + pkg, 0);
+    }
+
+    public void recordLaunch(String pkg) {
+        prefs.edit().putInt("launch_count_" + pkg, getLaunchCount(pkg) + 1).apply();
+    }
+
     public void setUtilOrder(List<String> order) {
         prefs.edit().putString(KEY_UTIL_ORDER, TextUtils.join(",", order)).apply();
     }
@@ -322,6 +331,19 @@ public class LauncherPrefs {
 
     public long getCachedWeatherTime() {
         return prefs.getLong(KEY_CACHE_TIME, 0L);
+    }
+
+    public static final int BACKDROP_OBSIDIAN = 0;
+    public static final int BACKDROP_SYLVA = 2;
+
+    /** Home backdrop: plain obsidian (default) or the Sylva 3D scene. */
+    public int getBackdropStyle() {
+        int v = prefs.getInt("backdrop_style", BACKDROP_OBSIDIAN);
+        return v == BACKDROP_SYLVA ? BACKDROP_SYLVA : BACKDROP_OBSIDIAN;
+    }
+
+    public void setBackdropStyle(int style) {
+        prefs.edit().putInt("backdrop_style", style).apply();
     }
 
     public boolean isAmbientGlowEnabled() {
@@ -451,6 +473,56 @@ public class LauncherPrefs {
 
     public void setAirPlayMac(String mac) {
         prefs.edit().putString(KEY_AIRPLAY_MAC, mac).apply();
+    }
+
+    /* ── Remote app buttons ─────────────────────────────────────────────
+     * The onn remote's app buttons arrive as gamepad key codes and its gear/Settings button
+     * arrives as KEYCODE_NOTIFICATION (see /vendor/usr/keylayout/Vendor_0957_Product_0031.kl).
+     * HomeButtonService opens the app picked here instead of the TV's own handler.
+     * An empty target means "leave the button alone". */
+    public static final int[] REMOTE_BUTTON_KEYS = {
+            android.view.KeyEvent.KEYCODE_NOTIFICATION,   // Settings / Gear (onn 4K Pro)
+            android.view.KeyEvent.KEYCODE_BUTTON_3,       // YouTube
+            android.view.KeyEvent.KEYCODE_BUTTON_4,       // Netflix
+            android.view.KeyEvent.KEYCODE_BUTTON_9,       // Disney+
+            android.view.KeyEvent.KEYCODE_BUTTON_10,      // Paramount+
+            android.view.KeyEvent.KEYCODE_FEATURED_APP_1, // Free TV
+    };
+    public static final String[] REMOTE_BUTTON_NAMES = {
+            "Settings Button", "YouTube Button", "Netflix Button",
+            "Disney+ Button", "Paramount+ Button", "Free TV Button",
+    };
+
+    /** Asraf TV's Live TV page, as a remote-button target ("package#intent action"). */
+    public static final String ASRAF_TV_LIVE = "com.asraf.tv#com.asraf.tv.action.OPEN_LIVE_TV";
+
+    /** System Android TV Settings activity, as a remote-button target ("#intent action"). */
+    public static final String ANDROID_TV_SETTINGS = "#" + android.provider.Settings.ACTION_SETTINGS;
+
+    public static boolean isRemoteButton(int keyCode) {
+        if (keyCode == android.view.KeyEvent.KEYCODE_SETTINGS) return true;
+        for (int k : REMOTE_BUTTON_KEYS) if (k == keyCode) return true;
+        return false;
+    }
+
+    /**
+     * What the button opens: "" for the TV's default action, a package name for an app,
+     * "package#action" for a page inside an app, or "#action" for a system intent action.
+     */
+    public String getRemoteButtonTarget(int keyCode) {
+        if (keyCode == android.view.KeyEvent.KEYCODE_SETTINGS) {
+            keyCode = android.view.KeyEvent.KEYCODE_NOTIFICATION;
+        }
+        String def = "";
+        if (keyCode == android.view.KeyEvent.KEYCODE_NOTIFICATION) def = ANDROID_TV_SETTINGS;
+        else if (keyCode == android.view.KeyEvent.KEYCODE_BUTTON_3) def = "org.smarttube.stable";
+        else if (keyCode == android.view.KeyEvent.KEYCODE_BUTTON_4) def = "com.asraf.tv";
+        else if (keyCode == android.view.KeyEvent.KEYCODE_FEATURED_APP_1) def = ASRAF_TV_LIVE;
+        return prefs.getString("remote_button_" + keyCode, def);
+    }
+
+    public void setRemoteButtonTarget(int keyCode, String pkg) {
+        prefs.edit().putString("remote_button_" + keyCode, pkg == null ? "" : pkg).apply();
     }
 
     public void resetDefaults() {

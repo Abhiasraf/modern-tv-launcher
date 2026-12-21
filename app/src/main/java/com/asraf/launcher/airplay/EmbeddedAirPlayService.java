@@ -84,9 +84,26 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
     private NsdManager nsdManager;
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
-    private BroadcastReceiver screenOnReceiver;
+    private BroadcastReceiver screenStateReceiver;
 
-    private final Runnable debouncedMdnsRefresh = () -> refreshMdnsIfIdle("network/wake");
+    private final Runnable debouncedMdnsRefresh = () -> {
+        if (isScreenOn()) {
+            refreshMdnsIfIdle("network/wake");
+        }
+    };
+    private final Runnable delayedWakeStart = () -> {
+        if (!isScreenOn()) return;
+        LauncherPrefs prefs = new LauncherPrefs(EmbeddedAirPlayService.this);
+        if (!prefs.isAirPlayEnabled()) return;
+        String tvName = prefs.getTvName();
+        promoteToForeground(tvName, true);
+        if (!running) {
+            Log.i(TAG, "TV powered on — starting AirPlay server");
+            startServer(tvName);
+        } else {
+            refreshMdnsIfIdle("wake");
+        }
+    };
     private final Runnable delayedRegisterMdns = () -> {
         synchronized (EmbeddedAirPlayService.this) {
             if (running && nativeHandle != 0L) {
@@ -212,25 +229,47 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
         registerSystemMonitors();
     }
 
+    private boolean isScreenOn() {
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        return pm == null || pm.isInteractive();
+    }
+
     private void registerSystemMonitors() {
-        // Re-announce mDNS whenever TV wakes from sleep (Chromecast standby drops NsdManager leases)
-        screenOnReceiver = new BroadcastReceiver() {
+        // Turn AirPlay off when TV powers off/sleeps, and turn it back on when TV wakes up
+        screenStateReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                if (intent != null && Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
-                    scheduleMdnsRefresh(1500L);
+                if (intent == null) return;
+                String action = intent.getAction();
+                if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                    Log.i(TAG, "TV powered off — pausing AirPlay server until wake");
+                    mainHandler.removeCallbacks(delayedWakeStart);
+                    mainHandler.removeCallbacks(debouncedMdnsRefresh);
+                    mainHandler.removeCallbacks(delayedRegisterMdns);
+                    stopServer();
+                    LauncherPrefs prefs = new LauncherPrefs(EmbeddedAirPlayService.this);
+                    if (prefs.isAirPlayEnabled()) {
+                        promoteToForeground(prefs.getTvName(), false);
+                    }
+                } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                    LauncherPrefs prefs = new LauncherPrefs(EmbeddedAirPlayService.this);
+                    if (!prefs.isAirPlayEnabled()) return;
+                    mainHandler.removeCallbacks(delayedWakeStart);
+                    mainHandler.postDelayed(delayedWakeStart, 1200L);
                 }
             }
         };
         try {
-            IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
+            IntentFilter f = new IntentFilter();
+            f.addAction(Intent.ACTION_SCREEN_ON);
+            f.addAction(Intent.ACTION_SCREEN_OFF);
             if (Build.VERSION.SDK_INT >= 33) {
-                registerReceiver(screenOnReceiver, f, Context.RECEIVER_EXPORTED);
+                registerReceiver(screenStateReceiver, f, Context.RECEIVER_EXPORTED);
             } else {
-                registerReceiver(screenOnReceiver, f);
+                registerReceiver(screenStateReceiver, f);
             }
         } catch (Exception e) {
-            Log.w(TAG, "Failed to register screenOnReceiver", e);
+            Log.w(TAG, "Failed to register screenStateReceiver", e);
         }
 
         // Re-announce mDNS only when Wi-Fi/Ethernet actually reconnects after a drop or IP changes
@@ -246,7 +285,9 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
                 public void onAvailable(Network network) {
                     if (networkWasLost) {
                         networkWasLost = false;
-                        scheduleMdnsRefresh(2000L);
+                        if (isScreenOn()) {
+                            scheduleMdnsRefresh(2000L);
+                        }
                     }
                 }
 
@@ -254,9 +295,11 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
                 public void onLinkPropertiesChanged(Network network, LinkProperties linkProperties) {
                     String newIp = extractIpv4(linkProperties);
                     if (!newIp.isEmpty() && !lastKnownIp.isEmpty() && !newIp.equals(lastKnownIp)) {
-                        Log.i(TAG, "IP changed " + lastKnownIp + " -> " + newIp + ", restarting AirPlay");
                         lastKnownIp = newIp;
-                        mainHandler.postDelayed(() -> restart(EmbeddedAirPlayService.this), 1000L);
+                        if (isScreenOn()) {
+                            Log.i(TAG, "IP changed to " + newIp + ", restarting AirPlay");
+                            mainHandler.postDelayed(() -> restart(EmbeddedAirPlayService.this), 1000L);
+                        }
                     } else if (!newIp.isEmpty() && lastKnownIp.isEmpty()) {
                         lastKnownIp = newIp;
                     }
@@ -303,13 +346,23 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
         LauncherPrefs prefs = new LauncherPrefs(this);
 
         if (ACTION_STOP.equals(action) || !prefs.isAirPlayEnabled()) {
+            mainHandler.removeCallbacks(delayedWakeStart);
             stopServer();
             stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
         }
 
-        promoteToForeground(prefs.getTvName());
+        boolean screenOn = isScreenOn();
+        promoteToForeground(prefs.getTvName(), screenOn);
+
+        if (!screenOn) {
+            // TV is currently off/sleeping; stay in standby until ACTION_SCREEN_ON fires
+            if (running) {
+                stopServer();
+            }
+            return START_STICKY;
+        }
 
         if (ACTION_RESTART.equals(action)) {
             stopServer();
@@ -335,13 +388,13 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
         }
     }
 
-    private void promoteToForeground(String tvName) {
+    private void promoteToForeground(String tvName, boolean active) {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
         Notification notif = b
                 .setContentTitle(tvName)
-                .setContentText("AirPlay ready")
+                .setContentText(active ? "AirPlay ready" : "AirPlay paused (TV off)")
                 .setSmallIcon(R.drawable.ic_launcher)
                 .setOngoing(true)
                 .build();
@@ -513,12 +566,18 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
     }
 
     private synchronized void stopServer() {
+        boolean wasPlayerOpen = playerOpen;
         running = false;
         videoPlaybackActive = false;
         mirroringActive = false;
         playerOpen = false;
         connectionCount.set(0);
         mainHandler.removeCallbacks(closePlayerRunnable);
+        if (wasPlayerOpen) {
+            Intent close = new Intent(AirPlayPlayerActivity.ACTION_CLOSE);
+            close.setPackage(getPackageName());
+            sendBroadcast(close);
+        }
 
         if (nsdManager != null) {
             for (NsdManager.RegistrationListener l : nsdListeners) {
@@ -607,11 +666,12 @@ public final class EmbeddedAirPlayService extends Service implements RaopCallbac
 
     @Override
     public void onDestroy() {
+        mainHandler.removeCallbacks(delayedWakeStart);
         mainHandler.removeCallbacks(debouncedMdnsRefresh);
         mainHandler.removeCallbacks(delayedRegisterMdns);
-        if (screenOnReceiver != null) {
-            try { unregisterReceiver(screenOnReceiver); } catch (Exception ignored) {}
-            screenOnReceiver = null;
+        if (screenStateReceiver != null) {
+            try { unregisterReceiver(screenStateReceiver); } catch (Exception ignored) {}
+            screenStateReceiver = null;
         }
         if (connectivityManager != null && networkCallback != null) {
             try { connectivityManager.unregisterNetworkCallback(networkCallback); } catch (Exception ignored) {}

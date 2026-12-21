@@ -36,6 +36,8 @@ import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.view.animation.Interpolator;
 import android.view.animation.PathInterpolator;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -43,6 +45,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.net.NetworkInterface;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -102,9 +105,16 @@ public class MainActivity extends Activity {
 
     private final Map<String, HeroSpec> heroCatalog = new LinkedHashMap<>();
     private final Map<String, UtilitySpec> utilCatalog = new LinkedHashMap<>();
+    private List<String> shownUtilIds = new ArrayList<>();
+    private Set<String> lastHeroPackages;
 
     private LauncherPrefs prefs;
     private AmbientBackdropView backdrop;
+    // Optional animated backdrops, created only while selected so they cost nothing otherwise.
+    private FrameLayout backdropHost;
+    private SurfaceView sylvaView;
+    private LoopingVideoPlayer sylvaPlayer;
+    private boolean homeResumed;
     private WeatherEffectView weatherEffectView;
     private View nightDimOverlay;
     private VideoScreensaverDialog activeScreensaver;
@@ -143,6 +153,18 @@ public class MainActivity extends Activity {
     private boolean internetCallbackRegistered;
     private boolean packageReceiverRegistered;
     private boolean vpnActive;
+    // A split-tunnel VPN (e.g. Surfshark routing only some apps) is invisible to the
+    // ConnectivityManager callbacks of apps it doesn't carry, so the launcher also checks
+    // for a VPN tunnel interface. Local only: reads interface state, no network traffic.
+    private volatile boolean vpnTunnelUp;
+    private static final long VPN_RECHECK_MS = 10_000L;
+    private final Runnable vpnTunnelChecker = new Runnable() {
+        @Override
+        public void run() {
+            checkVpnTunnelAsync();
+            handler.postDelayed(this, VPN_RECHECK_MS);
+        }
+    };
 
     private final Runnable clockTicker = new Runnable() {
         @Override
@@ -177,7 +199,8 @@ public class MainActivity extends Activity {
     private final BroadcastReceiver packageReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            refreshAppsAsync();
+            // New or removed apps join/leave More Apps automatically.
+            refreshMoreAppsIfChanged();
         }
     };
 
@@ -185,13 +208,13 @@ public class MainActivity extends Activity {
         @Override
         public void onAvailable(Network network) {
             activeVpnNetworks.add(network);
-            handler.post(() -> updateVpnUi(!activeVpnNetworks.isEmpty()));
+            handler.post(MainActivity.this::refreshVpnUi);
         }
 
         @Override
         public void onLost(Network network) {
             activeVpnNetworks.remove(network);
-            handler.post(() -> updateVpnUi(!activeVpnNetworks.isEmpty()));
+            handler.post(MainActivity.this::refreshVpnUi);
         }
     };
 
@@ -306,9 +329,13 @@ public class MainActivity extends Activity {
         root.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        backdropHost = new FrameLayout(this);
+        root.addView(backdropHost, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         backdrop = new AmbientBackdropView(this);
         backdrop.setGlowEnabled(prefs.isAmbientGlowEnabled());
-        backdrop.setTransparentBase(false);
+        backdrop.setTransparentBase(prefs.getBackdropStyle() != LauncherPrefs.BACKDROP_OBSIDIAN);
         root.addView(backdrop, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -495,23 +522,12 @@ public class MainActivity extends Activity {
             heroRow.addView(card, lp);
         }
 
-        List<String> utilOrder = prefs.getUtilOrder();
-        Set<String> hidden = prefs.getHiddenUtils();
+        // More Apps: installed TV apps, most-launched first, minus Watch Now and hidden apps.
+        lastHeroPackages = activeHeroPackages;
+        shownUtilIds = MoreAppsResolver.visibleIds(this, prefs, utilCatalogPackages(), activeHeroPackages);
         List<UtilitySpec> visibleUtils = new ArrayList<>();
-        for (String id : utilOrder) {
-            if (hidden.contains(id)) continue;
-            UtilitySpec spec = resolveUtilSpec(id);
-            // Content-aware: skip any app already pinned in Watch Now hero cards
-            boolean alreadyInHero = false;
-            for (String pkg : spec.candidatePkgs) {
-                if (activeHeroPackages.contains(pkg)) {
-                    alreadyInHero = true;
-                    break;
-                }
-            }
-            if (!alreadyInHero) {
-                visibleUtils.add(spec);
-            }
+        for (String id : shownUtilIds) {
+            visibleUtils.add(resolveUtilSpec(id));
         }
 
         int totalDockItems = visibleUtils.size() + 1; // +1 for All Apps
@@ -577,6 +593,23 @@ public class MainActivity extends Activity {
                 p[0], p[1], p[2], p[3]);
     }
 
+    Map<String, String[]> utilCatalogPackages() {
+        Map<String, String[]> m = new LinkedHashMap<>();
+        for (UtilitySpec u : utilCatalog.values()) m.put(u.id, u.candidatePkgs);
+        return m;
+    }
+
+    /** Re-sort More Apps if usage or installed apps changed; only called when Home comes back. */
+    private void refreshMoreAppsIfChanged() {
+        if (utilRow == null || lastHeroPackages == null) return;
+        List<String> now = MoreAppsResolver.visibleIds(this, prefs, utilCatalogPackages(), lastHeroPackages);
+        if (now.equals(shownUtilIds)) {
+            refreshAppsAsync();
+        } else {
+            rebuildAppRows();
+        }
+    }
+
     private UtilitySpec resolveUtilSpec(String id) {
         UtilitySpec builtIn = utilCatalog.get(id);
         if (builtIn != null) return builtIn;
@@ -587,7 +620,8 @@ public class MainActivity extends Activity {
 
     private void applyDisplayPrefs() {
         backdrop.setGlowEnabled(prefs.isAmbientGlowEnabled());
-        backdrop.setTransparentBase(false);
+        backdrop.setTransparentBase(prefs.getBackdropStyle() != LauncherPrefs.BACKDROP_OBSIDIAN);
+        applyBackdropStyle();
         vpnPill.setVisibility(prefs.isShowVpnPill() ? View.VISIBLE : View.GONE);
         if (airPlayPill != null) {
             airPlayPill.setVisibility(prefs.isShowAirPlayPill() ? View.VISIBLE : View.GONE);
@@ -596,6 +630,61 @@ public class MainActivity extends Activity {
         updateClock();
         updateNightDim();
         resetIdleTimer();
+    }
+
+    /** Create the selected animated backdrop and tear down the other, freeing its memory. */
+    private void applyBackdropStyle() {
+        if (backdropHost == null) return;
+        int style = prefs.getBackdropStyle();
+        if (style != LauncherPrefs.BACKDROP_SYLVA && sylvaView != null) {
+            releaseSylvaPlayer();
+            backdropHost.removeView(sylvaView);
+            sylvaView = null;
+        }
+        if (style == LauncherPrefs.BACKDROP_SYLVA && sylvaView == null) {
+            sylvaView = buildSylvaView();
+            backdropHost.addView(sylvaView, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+    }
+
+    /**
+     * Sylva backdrop: a pre-rendered seamless loop of the 3D scene (tools/sylva-render), played by
+     * the hardware video decoder on its own surface behind the window. Every frame was rendered once,
+     * offline, so the TV's GPU never draws the scene.
+     */
+    private SurfaceView buildSylvaView() {
+        SurfaceView sv = new SurfaceView(this);
+        sv.setFocusable(false);
+        sv.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder holder) {
+                startSylvaPlayer(holder);
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+                releaseSylvaPlayer();
+            }
+        });
+        return sv;
+    }
+
+    private void startSylvaPlayer(SurfaceHolder holder) {
+        releaseSylvaPlayer();
+        sylvaPlayer = new LoopingVideoPlayer(this, R.raw.sylva_loop, holder.getSurface());
+        sylvaPlayer.setPaused(!homeResumed);
+        sylvaPlayer.start();
+    }
+
+    private void releaseSylvaPlayer() {
+        if (sylvaPlayer == null) return;
+        sylvaPlayer.release();
+        sylvaPlayer = null;
     }
 
     private void updateNightDim() {
@@ -633,6 +722,7 @@ public class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         registerVpnCallback();
+        refreshMoreAppsIfChanged();
     }
 
     @Override
@@ -651,11 +741,18 @@ public class MainActivity extends Activity {
         }
         com.asraf.launcher.airplay.EmbeddedAirPlayService.ensureRunning(this);
         resetIdleTimer();
+        handler.removeCallbacks(vpnTunnelChecker);
+        handler.post(vpnTunnelChecker);
+        homeResumed = true;
+        if (sylvaPlayer != null) sylvaPlayer.setPaused(false);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        handler.removeCallbacks(vpnTunnelChecker);
+        homeResumed = false;
+        if (sylvaPlayer != null) sylvaPlayer.setPaused(true);
         handler.removeCallbacks(clockTicker);
         handler.removeCallbacks(weatherTicker);
         handler.removeCallbacks(idleAmbientRunnable);
@@ -671,6 +768,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        releaseSylvaPlayer();
         if (allAppsDialog != null && allAppsDialog.isShowing()) {
             allAppsDialog.dismiss();
         }
@@ -768,7 +866,7 @@ public class MainActivity extends Activity {
                     activeVpnNetworks.add(active);
                 }
             }
-            updateVpnUi(!activeVpnNetworks.isEmpty());
+            refreshVpnUi();
 
             NetworkRequest request = new NetworkRequest.Builder()
                     .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
@@ -1499,9 +1597,6 @@ public class MainActivity extends Activity {
 
     private void showUtilQuickMenu(String utilId, String resolvedPkg, String displayName) {
         List<String> heroOrder = prefs.getHeroOrder();
-        List<String> utilOrder = prefs.getUtilOrder();
-        int idx = utilOrder.indexOf(utilId);
-        boolean isDefault = LauncherPrefs.DEFAULT_UTIL_IDS.contains(utilId);
 
         List<String> options = new ArrayList<>();
         List<Runnable> actions = new ArrayList<>();
@@ -1517,30 +1612,10 @@ public class MainActivity extends Activity {
                 }
             });
         }
-        if (idx > 0) {
-            options.add("Move Left");
-            actions.add(() -> {
-                Collections.swap(utilOrder, idx, idx - 1);
-                prefs.setUtilOrder(utilOrder);
-                rebuildAppRows();
-            });
-        }
-        if (idx >= 0 && idx < utilOrder.size() - 1) {
-            options.add("Move Right");
-            actions.add(() -> {
-                Collections.swap(utilOrder, idx, idx + 1);
-                prefs.setUtilOrder(utilOrder);
-                rebuildAppRows();
-            });
-        }
-        options.add(isDefault ? "Hide from More Apps" : "Remove from More Apps");
+        // Order is automatic (most-used first), so the menu only offers hiding.
+        options.add("Hide from More Apps");
         actions.add(() -> {
-            if (isDefault) {
-                prefs.setUtilHidden(utilId, true);
-            } else if (idx >= 0) {
-                utilOrder.remove(idx);
-                prefs.setUtilOrder(utilOrder);
-            }
+            prefs.setUtilHidden(utilId, true);
             rebuildAppRows();
         });
         options.add("App Info");
@@ -1570,6 +1645,7 @@ public class MainActivity extends Activity {
         for (UtilitySpec u : utilCatalog.values()) utilNames.put(u.id, u.label);
 
         settingsDialog = new LauncherSettingsDialog(this, prefs, heroNames, utilNames,
+                utilCatalogPackages(), lastHeroPackages,
                 new LauncherSettingsDialog.SettingsChangeListener() {
                     @Override
                     public void onLayoutPrefsChanged() {
@@ -1753,6 +1829,38 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(clockTicker);
         long delayMs = 60000L - (System.currentTimeMillis() % 60000L) + 50L;
         handler.postDelayed(clockTicker, delayMs);
+    }
+
+    private void refreshVpnUi() {
+        updateVpnUi(!activeVpnNetworks.isEmpty() || vpnTunnelUp);
+    }
+
+    private void checkVpnTunnelAsync() {
+        ioExecutor.execute(() -> {
+            boolean up = hasVpnTunnelInterface();
+            handler.post(() -> {
+                vpnTunnelUp = up;
+                refreshVpnUi();
+            });
+        });
+    }
+
+    private static boolean hasVpnTunnelInterface() {
+        try {
+            java.util.Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            if (ifaces == null) return false;
+            for (NetworkInterface ni : Collections.list(ifaces)) {
+                String name = ni.getName();
+                if (name == null || !ni.isUp()) continue;
+                if ((name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("wg")
+                        || name.startsWith("ipsec") || name.startsWith("utun"))
+                        && ni.getInetAddresses().hasMoreElements()) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
     }
 
     private void updateVpnUi(boolean active) {
@@ -1948,6 +2056,7 @@ public class MainActivity extends Activity {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             try {
                 startActivity(intent);
+                prefs.recordLaunch(pkg);
             } catch (Exception e) {
                 Toast.makeText(this, "Could not launch " + name, Toast.LENGTH_SHORT).show();
             }
