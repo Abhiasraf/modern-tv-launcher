@@ -364,111 +364,106 @@ public class WeatherEffectView extends View {
     private void drawDynamicSun(Canvas canvas, int w, int h, float hour) {
         float dayT = Math.max(0f, Math.min(1f, (hour - 6.0f) / 13.5f));
         float arc = (float) Math.sin(dayT * Math.PI);
-        float maxD = Math.max(w, h);
+        float minD = Math.min(w, h);
 
-        // Anchor the warm sunlight gently off the side corner (left in morning, right in afternoon)
-        // instead of dropping straight down from the top bar
-        float anchorX = w * (-0.06f + dayT * 1.12f);
-        float anchorY = h * (0.28f - arc * 0.16f);
+        // Architectural bezel-cropped solar placement in the top-right corner (Design 1 composition)
+        float sunX = w * 0.945f;
+        float sunY = h * (0.145f - arc * 0.025f);
+        float sunR = minD * 0.265f;
+        float breathe = 1.0f + 0.022f * (float) Math.sin(elapsedSec * 0.55f);
 
-        // Warm champagne-gold at midday, richer amber-peach near sunrise/sunset
+        // Rich OLED-friendly molten gold palette (warmer amber near sunrise/sunset, champagne-gold midday)
         float golden = Math.max(0f, 1f - arc * 1.35f);
-        int rCore = 255;
-        int gCore = Math.round(234 - golden * 44);
-        int bCore = Math.round(182 - golden * 78);
-        int rPeach = 251;
-        int gPeach = Math.round(176 - golden * 34);
-        int bPeach = Math.round(112 - golden * 42);
-        int rRose = 244;
-        int gRose = Math.round(140 - golden * 20);
-        int bRose = Math.round(128 - golden * 30);
+        int rLimb = 248;
+        int gLimb = Math.round(206 - golden * 34);
+        int bLimb = Math.round(126 - golden * 48);
+        int rWarm = 224;
+        int gWarm = Math.round(142 - golden * 28);
+        int bWarm = Math.round(58 - golden * 24);
+        int rDeep = 168;
+        int gDeep = Math.round(84 - golden * 20);
+        int bDeep = Math.round(26 - golden * 12);
 
-        // 1. Overlapping organic breathing sunlight washes (zero lines, zero harsh edges)
-        rayPaint.setAlpha(255); // gradient alphas are absolute; don't inherit a leftover paint alpha
-        for (int i = 0; i < BLOOM_DX.length; i++) {
-            float driftX = (float) Math.sin(elapsedSec * (0.22f + i * 0.07f) + i * 2.1f) * w * 0.03f;
-            float driftY = (float) Math.cos(elapsedSec * (0.18f + i * 0.06f) + i * 1.7f) * h * 0.025f;
-            float breathe = 0.92f + 0.08f * (float) Math.sin(elapsedSec * (0.38f + i * 0.11f) + i * 1.3f);
-
-            float cx = anchorX + BLOOM_DX[i] * w + driftX;
-            float cy = anchorY + BLOOM_DY[i] * h + driftY;
-            float radius = maxD * BLOOM_SCALE[i] * breathe;
-
-            int c0, c1, c2;
-            if (i == 0) {
-                c0 = Color.argb(56, rCore, gCore, bCore);
-                c1 = Color.argb(26, rPeach, gPeach, bPeach);
-                c2 = Color.argb(8, rRose, gRose, bRose);
-            } else if (i == 1) {
-                c0 = Color.argb(38, rPeach, gPeach, bPeach);
-                c1 = Color.argb(16, rRose, gRose, bRose);
-                c2 = Color.argb(4, rRose, gRose, bRose);
-            } else {
-                c0 = Color.argb(42, 255, 246, 220);
-                c1 = Color.argb(18, rCore, gCore, bCore);
-                c2 = Color.argb(4, rPeach, gPeach, bPeach);
-            }
-
-            rayPaint.setShader(new RadialGradient(
-                    cx, cy, radius,
-                    new int[]{c0, c1, c2, 0x00F59E0B},
-                    new float[]{0f, 0.36f, 0.70f, 1f},
-                    Shader.TileMode.CLAMP));
-            canvas.drawRect(0, 0, w, h, rayPaint);
-        }
-
-        // 2. Subtle counter-balance warm horizon glow on the opposite lower edge
-        float oppX = w - anchorX;
-        float oppPulse = 0.88f + 0.12f * (float) Math.sin(elapsedSec * 0.30f + 1.1f);
+        // 1. Wide, restrained OLED-friendly outer atmospheric corona fading cleanly into pure OLED black
+        rayPaint.setAlpha(255);
         rayPaint.setShader(new RadialGradient(
-                oppX, h * 0.96f, maxD * 0.42f * oppPulse,
+                sunX, sunY, sunR * 3.1f * breathe,
                 new int[]{
-                        Color.argb(24, rPeach, gPeach, bPeach),
-                        Color.argb(10, rRose, gRose, bRose),
-                        0x00F59E0B
+                        Color.argb(105, rLimb, gLimb, bLimb),
+                        Color.argb(54, rWarm, gWarm, bWarm),
+                        Color.argb(18, rDeep, gDeep, bDeep),
+                        0x00000000
                 },
-                new float[]{0f, 0.48f, 1f},
+                new float[]{0.30f, 0.50f, 0.74f, 1.0f},
                 Shader.TileMode.CLAMP));
-        canvas.drawRect(0, 0, w, h, rayPaint);
+        canvas.drawCircle(sunX, sunY, sunR * 3.1f * breathe, rayPaint);
+
+        // 2. Animated silky solar corona wisps swirling gently outward from the sun's rim
+        for (int i = 0; i < 10; i++) {
+            // Fan along the visible bottom-left / left / bottom arc of the cropped sun (105° .. 265°)
+            float baseDeg = 102f + i * 17.5f;
+            float swayDeg = (float) Math.sin(elapsedSec * (0.28f + (i % 3) * 0.09f) + i * 1.4f) * 6.5f;
+            float angleDeg = baseDeg + swayDeg;
+            float wispPulse = 0.62f + 0.38f * (float) Math.sin(elapsedSec * (0.48f + (i % 4) * 0.12f) + i * 1.9f);
+
+            float len = sunR * (0.85f + (i % 3) * 0.28f) * (0.94f + 0.06f * wispPulse);
+            float halfW = sunR * (0.24f + (i % 2) * 0.11f);
+            int aPeak = Math.min(255, Math.round((34 + (i % 3) * 8) * wispPulse));
+            int aMid = Math.min(255, Math.round(aPeak * 0.45f));
+
+            Shader lengthGrad = new LinearGradient(
+                    0f, sunR * 0.88f, 0f, sunR + len,
+                    new int[]{
+                            Color.argb(aPeak, rLimb, gLimb, bLimb),
+                            Color.argb(aMid, rWarm, gWarm, bWarm),
+                            0x00000000
+                    },
+                    new float[]{0f, 0.48f, 1f},
+                    Shader.TileMode.CLAMP);
+
+            Shader crossGrad = new LinearGradient(
+                    -halfW, 0f, halfW, 0f,
+                    new int[]{0x00FFFFFF, 0x44FFFFFF, 0xFFFFFFFF, 0x44FFFFFF, 0x00FFFFFF},
+                    new float[]{0f, 0.24f, 0.50f, 0.76f, 1f},
+                    Shader.TileMode.CLAMP);
+
+            rayPaint.setShader(new ComposeShader(lengthGrad, crossGrad, PorterDuff.Mode.MULTIPLY));
+            canvas.save();
+            canvas.translate(sunX, sunY);
+            canvas.rotate(angleDeg - 90f);
+            canvas.drawRect(-halfW, sunR * 0.85f, halfW, sunR + len, rayPaint);
+            canvas.restore();
+        }
         rayPaint.setShader(null);
 
-        // 3. Organic fireflies & soft sunlit bokeh orbs with smooth fade-in / fade-out lifecycles
-        fillPaint.setAlpha(255); // gradient alphas are absolute; don't inherit a leftover paint alpha
-        for (int i = 0; i < FIREFLY_COUNT; i++) {
-            float lifeT = ffAge[i] / ffLife[i];
-            float fadeIn = smoothstep(0f, 0.22f, lifeT);
-            float fadeOut = smoothstep(0f, 0.28f, 1f - lifeT);
-            float edgeX = smoothstep(0.02f, 0.10f, ffX[i]) * smoothstep(0.02f, 0.10f, 1f - ffX[i]);
-            float edgeY = smoothstep(0.06f, 0.16f, ffY[i]) * smoothstep(0.06f, 0.16f, 1f - ffY[i]);
-            float envelope = fadeIn * fadeOut * edgeX * edgeY;
-            if (envelope <= 0.004f) continue;
+        // 3. Luminous golden-amber solar body (no black eclipse center; dark-room OLED balanced)
+        fillPaint.setAlpha(255);
+        fillPaint.setShader(new RadialGradient(
+                sunX - sunR * 0.12f, sunY + sunR * 0.10f, sunR * 1.05f,
+                new int[]{
+                        Color.argb(235, 214, 134, 52),   // rich molten amber interior
+                        Color.argb(242, 232, 162, 74),   // warm honey-gold mid
+                        Color.argb(248, rLimb, gLimb, bLimb), // luminous champagne-gold limb
+                        Color.argb(0, rWarm, gWarm, bWarm)
+                },
+                new float[]{0f, 0.62f, 0.94f, 1.0f},
+                Shader.TileMode.CLAMP));
+        canvas.drawCircle(sunX, sunY, sunR * 1.02f, fillPaint);
 
-            // Smooth bioluminescent breathing curve (always in [0.20, 1.0], never clips or wraps)
-            float rawWave = 0.5f + 0.5f * (float) Math.sin(elapsedSec * ffPulseFreq[i] + ffPhase[i]);
-            float pulse = 0.20f + 0.80f * (rawWave * rawWave);
-            float vis = envelope * pulse;
-
-            float mx = ffX[i] * w;
-            float my = ffY[i] * h;
-            boolean isSoftBokeh = (i < 4);
-            float baseR = isSoftBokeh ? (8.5f + ffSize[i] * 6.5f) : (2.2f + ffSize[i] * 2.2f);
-            float glowR = baseR * (isSoftBokeh ? 2.4f : (2.8f + 0.6f * pulse));
-
-            int aCore = Math.max(0, Math.min(255, Math.round((isSoftBokeh ? 18 : 42) * vis)));
-            int aMid = Math.max(0, Math.min(255, Math.round((isSoftBokeh ? 10 : 18) * vis)));
-            if (aCore <= 0 && aMid <= 0) continue;
-
-            fillPaint.setShader(new RadialGradient(
-                    mx, my, glowR,
-                    new int[]{
-                            Color.argb(aCore, 255, 250, 224),
-                            Color.argb(aMid, rCore, gCore, bCore),
-                            0x00FDE68A
-                    },
-                    new float[]{0f, isSoftBokeh ? 0.45f : 0.30f, 1f},
-                    Shader.TileMode.CLAMP));
-            canvas.drawCircle(mx, my, glowR, fillPaint);
-        }
+        // 4. Soft breathing luminous solar rim glow kissing the edge of the disc
+        float rimPulse = 0.80f + 0.20f * (float) Math.sin(elapsedSec * 0.75f);
+        rayPaint.setShader(new RadialGradient(
+                sunX, sunY, sunR * 1.24f,
+                new int[]{
+                        0x00000000,
+                        Color.argb(Math.round(88 * rimPulse), 255, 224, 158),
+                        Color.argb(Math.round(42 * rimPulse), rWarm, gWarm, bWarm),
+                        0x00000000
+                },
+                new float[]{0.76f, 0.82f, 0.91f, 1.0f},
+                Shader.TileMode.CLAMP));
+        canvas.drawCircle(sunX, sunY, sunR * 1.24f, rayPaint);
+        rayPaint.setShader(null);
         fillPaint.setShader(null);
     }
 
