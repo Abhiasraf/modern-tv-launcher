@@ -736,7 +736,14 @@ public class MainActivity extends Activity {
             refreshWeatherAsync(false);
         }
         handler.postDelayed(weatherTicker, WEATHER_REFRESH_MS);
-        if (UpdateManager.shouldAutoCheck(prefs)) {
+        String justUpdated = UpdateManager.consumeJustUpdatedVersion(this);
+        if (justUpdated != null) {
+            Toast.makeText(this, "Launcher updated to v" + justUpdated, Toast.LENGTH_SHORT).show();
+        }
+        if (UpdateManager.hasPendingSilentUpdate()) {
+            updatePill.setText("Update Ready");
+            updatePill.setVisibility(View.VISIBLE);
+        } else if (UpdateManager.shouldAutoCheck(prefs)) {
             checkForUpdatesAsync(false);
         }
         com.asraf.launcher.airplay.EmbeddedAirPlayService.ensureRunning(this);
@@ -763,6 +770,9 @@ public class MainActivity extends Activity {
     protected void onStop() {
         super.onStop();
         unregisterVpnCallback();
+        if (!isChangingConfigurations()) {
+            UpdateManager.installPendingSilently(this);
+        }
     }
 
     @Override
@@ -1282,7 +1292,7 @@ public class MainActivity extends Activity {
         });
         tv.setOnClickListener(v -> {
             if (pendingUpdate != null) {
-                promptInstallUpdate(pendingUpdate);
+                downloadAndInstallUpdate(pendingUpdate, true);
             }
         });
         return tv;
@@ -1686,8 +1696,8 @@ public class MainActivity extends Activity {
                     pendingUpdate = info;
                     updatePill.setText("Update " + info.tagName);
                     updatePill.setVisibility(View.VISIBLE);
-                    if (userInitiated) {
-                        promptInstallUpdate(info);
+                    if (userInitiated || prefs.isAutoUpdateEnabled()) {
+                        downloadAndInstallUpdate(info, userInitiated);
                     }
                 } else if (userInitiated) {
                     Toast.makeText(this,
@@ -1698,45 +1708,77 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void promptInstallUpdate(UpdateManager.ReleaseInfo info) {
-        String msg = "A new version (" + info.tagName + ") is available from GitHub.";
-        if (!TextUtils.isEmpty(info.notes)) {
-            msg += "\n\n" + info.notes;
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("Launcher Update Available")
-                .setMessage(msg)
-                .setPositiveButton("Download & Install", (d, w) -> downloadAndInstallUpdate(info))
-                .setNegativeButton("Later", null)
-                .show();
-    }
-
-    private void downloadAndInstallUpdate(UpdateManager.ReleaseInfo info) {
+    private void downloadAndInstallUpdate(UpdateManager.ReleaseInfo info, boolean userInitiated) {
         if (updateInProgress) return;
         updateInProgress = true;
-        updatePill.setText("Downloading…");
-        Toast.makeText(this, "Downloading " + info.tagName + "…", Toast.LENGTH_SHORT).show();
+        updatePill.setText("Updating " + info.tagName + "…");
+        updatePill.setVisibility(View.VISIBLE);
+        if (userInitiated) {
+            Toast.makeText(this, "Downloading " + info.tagName + "…", Toast.LENGTH_SHORT).show();
+        }
 
         ioExecutor.execute(() -> {
-            boolean ok = UpdateManager.downloadApkBlocking(this, info.apkUrl);
+            java.io.File apk = UpdateManager.downloadApkBlocking(
+                    this,
+                    info.apkUrl,
+                    info.versionName,
+                    pct -> handler.post(() -> {
+                        if (!isFinishing() && !isDestroyed()) {
+                            updatePill.setText("Updating " + pct + "%");
+                        }
+                    }));
             handler.post(() -> {
                 updateInProgress = false;
                 if (isFinishing() || isDestroyed()) return;
-                updatePill.setText("Update " + info.tagName);
-                if (!ok) {
-                    Toast.makeText(this, "Update download failed", Toast.LENGTH_SHORT).show();
+                if (apk == null || !apk.exists()) {
+                    updatePill.setText("Update " + info.tagName);
+                    if (userInitiated) {
+                        Toast.makeText(this, "Update download failed", Toast.LENGTH_SHORT).show();
+                    }
                     return;
                 }
-                try {
-                    boolean launched = UpdateManager.launchInstaller(this);
-                    if (!launched) {
-                        Toast.makeText(this,
-                                "Allow 'Install unknown apps' for Home, then click Update again",
-                                Toast.LENGTH_LONG).show();
-                    }
-                } catch (Exception e) {
-                    Toast.makeText(this, "Could not launch installer", Toast.LENGTH_SHORT).show();
+
+                boolean canSilent = UpdateManager.canInstallSilently(this);
+                if (!userInitiated && canSilent) {
+                    // Stage silently; installs automatically in background when user leaves Home
+                    UpdateManager.stagePendingSilentUpdate(apk, info.tagName);
+                    updatePill.setText("Update Ready");
+                    updatePill.setVisibility(View.VISIBLE);
+                    return;
                 }
+
+                if (!userInitiated && !UpdateManager.hasInstallPermission(this)) {
+                    // Don't abruptly yank user into Settings on a background check;
+                    // let them click the pill once to grant Unknown Sources.
+                    updatePill.setText("Update " + info.tagName);
+                    updatePill.setVisibility(View.VISIBLE);
+                    return;
+                }
+
+                updatePill.setText("Installing…");
+                if (userInitiated) {
+                    Toast.makeText(this, "Installing " + info.tagName + "…", Toast.LENGTH_SHORT).show();
+                }
+                ioExecutor.execute(() -> {
+                    try {
+                        boolean committed = UpdateManager.installNow(this, apk, true);
+                        handler.post(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            if (!committed) {
+                                updatePill.setText("Update " + info.tagName);
+                                Toast.makeText(this,
+                                        "Allow 'Install unknown apps' for Home, then click Update once",
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    } catch (Exception e) {
+                        handler.post(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            updatePill.setText("Update " + info.tagName);
+                            Toast.makeText(this, "Update failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                        });
+                    }
+                });
             });
         });
     }
