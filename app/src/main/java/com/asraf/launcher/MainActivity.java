@@ -97,6 +97,10 @@ public class MainActivity extends Activity {
     private static final Typeface TF_MEDIUM_BOLD = Typeface.create("sans-serif-medium", Typeface.BOLD);
 
     private final Interpolator moveInterpolator = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
+    private final Interpolator springSettleInterpolator = new PathInterpolator(0.16f, 1f, 0.3f, 1f);
+    private final List<View> heroCardViews = new ArrayList<>();
+    private final List<View> dockItemViews = new ArrayList<>();
+    private boolean clockInitialized = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private final List<DynamicBinding> dynamicBindings = new ArrayList<>();
@@ -120,7 +124,7 @@ public class MainActivity extends Activity {
     private VideoScreensaverDialog activeScreensaver;
     private LinearLayout heroRow;
     private LinearLayout utilRow;
-    private TextView clockView;
+    private RollingClockView clockView;
     private TextView dateView;
     private LinearLayout weatherBox;
     private TextView weatherSymbolView;
@@ -398,20 +402,24 @@ public class MainActivity extends Activity {
 
         HorizontalScrollView utilScroll = new HorizontalScrollView(this);
         utilScroll.setHorizontalScrollBarEnabled(false);
+        utilScroll.setHorizontalFadingEdgeEnabled(true);
+        utilScroll.setFadingEdgeLength(dp(24));
         utilScroll.setClipChildren(false);
         utilScroll.setClipToPadding(false);
-        utilScroll.setPadding(0, dp(4), 0, dp(4));
+        utilScroll.setPadding(dp(4), dp(8), dp(4), dp(6));
 
         utilRow = new LinearLayout(this);
         utilRow.setOrientation(LinearLayout.HORIZONTAL);
         utilRow.setGravity(Gravity.CENTER_VERTICAL);
-        utilRow.setPadding(dp(6), dp(5), dp(6), dp(5));
+        utilRow.setPadding(dp(5), dp(4), dp(5), dp(4));
         utilRow.setClipChildren(false);
         utilRow.setClipToPadding(false);
         utilRow.setElevation(dp(10));
-        utilRow.setBackground(new RefractiveGlassDrawable(
+        RefractiveGlassDrawable dockBarBg = new RefractiveGlassDrawable(
                 dp(99), dpF(1f), dpF(1.5f),
-                0x8A0B0D14, 0x8A0B0D14, 0, false));
+                0x8A0B0D14, 0x8A0B0D14, 0, false);
+        dockBarBg.setBorderBeamEnabled(false);
+        utilRow.setBackground(dockBarBg);
 
         utilScroll.addView(utilRow, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -503,6 +511,8 @@ public class MainActivity extends Activity {
 
     private void rebuildAppRows() {
         dynamicBindings.clear();
+        heroCardViews.clear();
+        dockItemViews.clear();
         heroRow.removeAllViews();
         utilRow.removeAllViews();
         firstHeroCard = null;
@@ -515,8 +525,9 @@ public class MainActivity extends Activity {
             HeroSpec spec = resolveHeroSpec(heroOrder.get(i), i);
             Collections.addAll(activeHeroPackages, spec.candidatePkgs);
             float focalX = Math.max(0.16f, Math.min(0.84f, (i + 0.5f) / heroCount));
-            View card = buildHeroCard(spec, focalX, compactHeroes);
+            View card = buildHeroCard(spec, focalX, compactHeroes, i, heroCount);
             if (firstHeroCard == null) firstHeroCard = card;
+            heroCardViews.add(card);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(248), 1f);
             if (i > 0) lp.leftMargin = dp(compactHeroes ? 14 : 20);
             heroRow.addView(card, lp);
@@ -533,9 +544,10 @@ public class MainActivity extends Activity {
         int totalDockItems = visibleUtils.size() + 1; // +1 for All Apps
         for (int i = 0; i < visibleUtils.size(); i++) {
             float dockFocalX = Math.max(0.12f, Math.min(0.88f, (i + 0.5f) / totalDockItems));
-            View pill = buildUtilityPill(visibleUtils.get(i), dockFocalX);
+            View pill = buildUtilityPill(visibleUtils.get(i), dockFocalX, i, totalDockItems);
+            dockItemViews.add(pill);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
             if (i > 0) lp.leftMargin = dp(4);
             utilRow.addView(pill, lp);
         }
@@ -543,16 +555,17 @@ public class MainActivity extends Activity {
         if (!visibleUtils.isEmpty()) {
             View dockSep = new View(this);
             dockSep.setBackgroundColor(0x1EFFFFFF);
-            LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(dp(1), dp(22));
+            LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(dp(1), dp(18));
             sepLp.leftMargin = dp(6);
             sepLp.rightMargin = dp(6);
             utilRow.addView(dockSep, sepLp);
         }
 
         float allAppsFocalX = Math.max(0.12f, Math.min(0.88f, (totalDockItems - 0.5f) / totalDockItems));
-        View allAppsPill = buildAllAppsPill(allAppsFocalX);
+        View allAppsPill = buildAllAppsPill(allAppsFocalX, totalDockItems - 1, totalDockItems);
+        dockItemViews.add(allAppsPill);
         LinearLayout.LayoutParams allAppsLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(48));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
         utilRow.addView(allAppsPill, allAppsLp);
 
         refreshAppsAsync();
@@ -926,11 +939,8 @@ public class MainActivity extends Activity {
         left.setOrientation(LinearLayout.HORIZONTAL);
         left.setGravity(Gravity.BOTTOM);
 
-        clockView = new TextView(this);
-        clockView.setTextColor(0xFFF4F3F8);
-        clockView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 32);
-        clockView.setTypeface(TF_LIGHT);
-        clockView.setFontFeatureSettings("tnum");
+        clockView = new RollingClockView(this);
+        clockView.setClockStyle(0xFFF4F3F8, 32f, TF_LIGHT);
         left.addView(clockView);
 
         dateView = new TextView(this);
@@ -1298,7 +1308,7 @@ public class MainActivity extends Activity {
         return tv;
     }
 
-    private View buildHeroCard(HeroSpec spec, float focalX, boolean compact) {
+    private View buildHeroCard(HeroSpec spec, float focalX, boolean compact, int heroIndex, int heroCount) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(compact ? 18 : 22), dp(20), dp(compact ? 18 : 22), dp(18));
@@ -1409,12 +1419,16 @@ public class MainActivity extends Activity {
             cardBg.setFocused(hasFocus);
             cta.setTextColor(hasFocus ? 0xFFFFFFFF : 0xB3E6E0E9);
             arrow.setTextColor(hasFocus ? spec.accent : 0x77E6E0E9);
-            animateScale(v, hasFocus ? 1.045f : 1.0f);
-            v.setElevation(hasFocus ? dp(22) : dp(4));
+            v.setElevation(hasFocus ? dp(24) : dp(4));
             if (hasFocus) {
+                applyHeroAccordionFocus(heroIndex);
                 backdrop.animateTo(spec.aura, focalX);
+            } else {
+                handler.post(this::resetHeroAccordionIfUnfocused);
             }
         });
+
+        attachEdgeBump(card, heroIndex == 0, heroIndex == heroCount - 1);
 
         card.setOnClickListener(v -> launchPackage(binding.resolvedPkg, spec.title));
         card.setOnLongClickListener(v -> {
@@ -1425,26 +1439,26 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    private View buildUtilityPill(UtilitySpec spec, float dockFocalX) {
+    private View buildUtilityPill(UtilitySpec spec, float dockFocalX, int dockIndex, int totalDockItems) {
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(dp(12), 0, dp(16), 0);
+        pill.setPadding(dp(10), 0, dp(13), 0);
         pill.setFocusable(true);
         pill.setClickable(true);
 
         ImageView icon = new ImageView(this);
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        pill.addView(icon, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        pill.addView(icon, new LinearLayout.LayoutParams(dp(22), dp(22)));
 
         TextView label = new TextView(this);
         label.setText(spec.label);
         label.setTextColor(0xC8E6E0E9);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         label.setTypeface(TF_MEDIUM);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = dp(10);
+        lp.leftMargin = dp(8);
         pill.addView(label, lp);
 
         DynamicBinding binding = new DynamicBinding(spec.candidatePkgs, spec.label, true, false, pill, label, icon, null);
@@ -1457,11 +1471,14 @@ public class MainActivity extends Activity {
             focusBg.setFocused(hasFocus);
             pill.setBackground(hasFocus ? focusBg : null);
             label.setTextColor(hasFocus ? 0xFFFFFFFF : 0xC8E6E0E9);
-            animateScale(v, hasFocus ? 1.045f : 1.0f);
             if (hasFocus) {
+                applyDockWaveFocus(dockIndex);
                 backdrop.animateTo(spec.aura, dockFocalX, 0.86f);
+            } else {
+                handler.post(this::resetDockWaveIfUnfocused);
             }
         });
+        attachEdgeBump(pill, dockIndex == 0, dockIndex == totalDockItems - 1);
         pill.setOnClickListener(v -> launchPackage(binding.resolvedPkg, spec.label));
         pill.setOnLongClickListener(v -> {
             showUtilQuickMenu(spec.id, binding.resolvedPkg, label.getText().toString());
@@ -1471,27 +1488,27 @@ public class MainActivity extends Activity {
         return pill;
     }
 
-    private View buildAllAppsPill(float dockFocalX) {
+    private View buildAllAppsPill(float dockFocalX, int dockIndex, int totalDockItems) {
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(dp(12), 0, dp(16), 0);
+        pill.setPadding(dp(10), 0, dp(13), 0);
         pill.setFocusable(true);
         pill.setClickable(true);
 
         ImageView icon = new ImageView(this);
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         icon.setImageResource(R.drawable.ic_apps_grid);
-        pill.addView(icon, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        pill.addView(icon, new LinearLayout.LayoutParams(dp(20), dp(20)));
 
         TextView label = new TextView(this);
         label.setText("All Apps");
         label.setTextColor(0xC8E6E0E9);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         label.setTypeface(TF_MEDIUM);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = dp(10);
+        lp.leftMargin = dp(8);
         pill.addView(label, lp);
 
         RefractiveGlassDrawable focusBg = createDockItemDrawable(0xFF7C5CFF);
@@ -1501,11 +1518,14 @@ public class MainActivity extends Activity {
             focusBg.setFocused(hasFocus);
             pill.setBackground(hasFocus ? focusBg : null);
             label.setTextColor(hasFocus ? 0xFFFFFFFF : 0xC8E6E0E9);
-            animateScale(v, hasFocus ? 1.045f : 1.0f);
             if (hasFocus) {
+                applyDockWaveFocus(dockIndex);
                 backdrop.animateTo(0xFF4F46E5, dockFocalX, 0.86f);
+            } else {
+                handler.post(this::resetDockWaveIfUnfocused);
             }
         });
+        attachEdgeBump(pill, dockIndex == 0, dockIndex == totalDockItems - 1);
         pill.setOnClickListener(v -> showAllAppsDialog());
 
         return pill;
@@ -1845,8 +1865,102 @@ public class MainActivity extends Activity {
         v.animate()
                 .scaleX(target)
                 .scaleY(target)
-                .setDuration(180)
-                .setInterpolator(moveInterpolator)
+                .setDuration(200)
+                .setInterpolator(springSettleInterpolator)
+                .start();
+    }
+
+    /** bencho Image Accordion: focused hero swells & lifts while neighbors gently recede. */
+    private void applyHeroAccordionFocus(int focusedIdx) {
+        for (int i = 0; i < heroCardViews.size(); i++) {
+            View card = heroCardViews.get(i);
+            int d = Math.abs(i - focusedIdx);
+            float targetScale = (d == 0) ? 1.055f : (d == 1 ? 0.968f : 0.945f);
+            float targetLift = (d == 0) ? -dp(5) : 0f;
+            float targetAlpha = (d == 0) ? 1.0f : (d == 1 ? 0.84f : 0.76f);
+            card.animate()
+                    .scaleX(targetScale)
+                    .scaleY(targetScale)
+                    .translationY(targetLift)
+                    .alpha(targetAlpha)
+                    .setDuration(240)
+                    .setInterpolator(springSettleInterpolator)
+                    .start();
+        }
+    }
+
+    private void resetHeroAccordionIfUnfocused() {
+        for (View card : heroCardViews) {
+            if (card.hasFocus()) return;
+        }
+        for (View card : heroCardViews) {
+            card.animate()
+                    .scaleX(1.0f)
+                    .scaleY(1.0f)
+                    .translationY(0f)
+                    .alpha(1.0f)
+                    .setDuration(220)
+                    .setInterpolator(springSettleInterpolator)
+                    .start();
+        }
+    }
+
+    /** bencho Compact Magnifying Dock Wave: focused tile swells & lifts with neighbor falloff. */
+    private void applyDockWaveFocus(int focusedIdx) {
+        for (int i = 0; i < dockItemViews.size(); i++) {
+            View item = dockItemViews.get(i);
+            int d = Math.abs(i - focusedIdx);
+            float targetScale = (d == 0) ? 1.11f : (d == 1 ? 1.04f : 0.98f);
+            float targetLift = (d == 0) ? -dpF(4f) : (d == 1 ? -dpF(1.5f) : 0f);
+            float targetAlpha = (d == 0) ? 1.0f : (d == 1 ? 0.94f : 0.82f);
+            item.animate()
+                    .scaleX(targetScale)
+                    .scaleY(targetScale)
+                    .translationY(targetLift)
+                    .alpha(targetAlpha)
+                    .setDuration(210)
+                    .setInterpolator(springSettleInterpolator)
+                    .start();
+        }
+    }
+
+    private void resetDockWaveIfUnfocused() {
+        for (View item : dockItemViews) {
+            if (item.hasFocus()) return;
+        }
+        for (View item : dockItemViews) {
+            item.animate()
+                    .scaleX(1.0f)
+                    .scaleY(1.0f)
+                    .translationY(0f)
+                    .alpha(1.0f)
+                    .setDuration(200)
+                    .setInterpolator(springSettleInterpolator)
+                    .start();
+        }
+    }
+
+    /** GSAP CustomWiggle equivalent: crisp damped horizontal bump at row edges. */
+    private void attachEdgeBump(View view, boolean isFirst, boolean isLast) {
+        view.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
+            if (isFirst && keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                triggerEdgeBump(v, -1f);
+                return true;
+            }
+            if (isLast && keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                triggerEdgeBump(v, 1f);
+                return true;
+            }
+            return false;
+        });
+    }
+
+    private void triggerEdgeBump(View v, float dir) {
+        float px = dp(8) * dir;
+        android.animation.ObjectAnimator.ofFloat(
+                        v, View.TRANSLATION_X, 0f, px, -px * 0.65f, px * 0.35f, 0f)
+                .setDuration(260)
                 .start();
     }
 
@@ -1862,7 +1976,8 @@ public class MainActivity extends Activity {
             dateFmt = new SimpleDateFormat("EEE, MMM d", locale);
         }
         Date now = new Date();
-        clockView.setText(timeFmt.format(now));
+        clockView.setTimeText(timeFmt.format(now), clockInitialized);
+        clockInitialized = true;
         dateView.setText(dateFmt.format(now).toUpperCase(locale));
         updateNightDim();
     }

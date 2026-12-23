@@ -11,8 +11,11 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
+import android.graphics.RuntimeShader;
 import android.graphics.Shader;
+import android.os.Build;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.View;
 
 import java.util.Calendar;
@@ -36,22 +39,81 @@ public class WeatherEffectView extends View {
     }
 
     private static final int PARTICLE_COUNT = 72;
-    private static final int CLOUD_COUNT = 5;
+    private static final int CLOUD_COUNT = 6;
     private static final long FRAME_DELAY_MS = 33L; // ~30 fps
 
-    // Organic breathing sunlight bloom offsets (normalized X/Y drift & radius scale)
-    private static final float[] BLOOM_DX = new float[]{0.0f, 0.14f, -0.10f};
-    private static final float[] BLOOM_DY = new float[]{0.0f, 0.18f, 0.12f};
-    private static final float[] BLOOM_SCALE = new float[]{0.64f, 0.44f, 0.36f};
+    // Vanta.js CLOUDS2-inspired 4-octave domain-warped FBM volumetric cloud shader (Android 13+ / API 33+).
+    // Alpha-blended over OLED obsidian so stars, moon, sun, and cards remain crisp and dark-room friendly.
+    private static final String VOLUMETRIC_CLOUDS_AGSL =
+            "uniform float2 uResolution;\n" +
+            "uniform float uTime;\n" +
+            "uniform float uDensity;\n" +
+            "uniform float uSpeed;\n" +
+            "uniform half4 uShadowColor;\n" +
+            "uniform half4 uMidColor;\n" +
+            "uniform half4 uHighlightColor;\n" +
+            "\n" +
+            "float hash(float2 p) {\n" +
+            "    return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453123);\n" +
+            "}\n" +
+            "\n" +
+            "float noise(float2 p) {\n" +
+            "    float2 i = floor(p);\n" +
+            "    float2 f = fract(p);\n" +
+            "    float2 u = f * f * (3.0 - 2.0 * f);\n" +
+            "    return mix(\n" +
+            "        mix(hash(i + float2(0.0, 0.0)), hash(i + float2(1.0, 0.0)), u.x),\n" +
+            "        mix(hash(i + float2(0.0, 1.0)), hash(i + float2(1.0, 1.0)), u.x),\n" +
+            "        u.y\n" +
+            "    );\n" +
+            "}\n" +
+            "\n" +
+            "float fbm(float2 p) {\n" +
+            "    float v = 0.0;\n" +
+            "    float a = 0.5;\n" +
+            "    for (int i = 0; i < 4; i++) {\n" +
+            "        v += a * noise(p);\n" +
+            "        p = p * 2.03 + float2(1.7, 9.2);\n" +
+            "        a *= 0.5;\n" +
+            "    }\n" +
+            "    return v;\n" +
+            "}\n" +
+            "\n" +
+            "half4 main(float2 fragCoord) {\n" +
+            "    float2 uv = fragCoord / uResolution;\n" +
+            "    // Concentrate volumetric cloud deck in upper ~62% of the sky, fading smoothly into OLED black\n" +
+            "    float skyMask = smoothstep(0.68, 0.04, uv.y);\n" +
+            "    if (skyMask <= 0.002) return half4(0.0);\n" +
+            "\n" +
+            "    float2 p = uv * float2(3.4, 2.2);\n" +
+            "    float t = uTime * 0.055 * uSpeed;\n" +
+            "\n" +
+            "    // Two-pass domain-warped FBM for silky, realistic billowing cloud wisps\n" +
+            "    float q = fbm(p + float2(t, t * 0.22));\n" +
+            "    float r = fbm(p + float2(q * 1.45 - t * 0.42, q * 0.75 + 1.3));\n" +
+            "    float f = fbm(p * 1.15 + float2(r * 1.25 + t * 0.28, r * 0.65));\n" +
+            "\n" +
+            "    // Soft cloud silhouette threshold\n" +
+            "    float cloud = smoothstep(0.32, 0.78, f);\n" +
+            "    // Directional silver-lining highlight along upper-right ridges\n" +
+            "    float ridge = smoothstep(0.45, 0.86, f - r * 0.22) * (1.0 - uv.y * 0.5);\n" +
+            "\n" +
+            "    half3 col = mix(uShadowColor.rgb, uMidColor.rgb, smoothstep(0.20, 0.68, r));\n" +
+            "    col = mix(col, uHighlightColor.rgb, clamp(ridge * 0.72, 0.0, 1.0));\n" +
+            "\n" +
+            "    // Gentle horizontal edge feathering + vertical OLED sky mask\n" +
+            "    float edgeFade = smoothstep(0.0, 0.08, uv.x) * smoothstep(1.0, 0.92, uv.x);\n" +
+            "    float alpha = clamp(cloud * skyMask * (0.72 + 0.28 * edgeFade) * uDensity, 0.0, 0.62);\n" +
+            "    return half4(col * alpha, alpha);\n" +
+            "}\n";
 
-    // Multi-lobe cloud definitions: {dx, dy, radiusScale}
-    private static final float[][][] CLOUD_LOBES = new float[][][]{
-            {{0f, 0f, 1.00f}, {-0.70f, 0.18f, 0.68f}, {0.72f, 0.14f, 0.75f}, {-1.25f, 0.28f, 0.48f}, {1.28f, 0.26f, 0.52f}},
-            {{0f, 0f, 1.05f}, {-0.82f, 0.16f, 0.78f}, {0.80f, 0.20f, 0.72f}, {-1.45f, 0.30f, 0.50f}, {1.42f, 0.28f, 0.55f}},
-            {{0f, 0f, 0.95f}, {-0.68f, 0.18f, 0.70f}, {0.68f, 0.18f, 0.66f}, {1.22f, 0.28f, 0.48f}},
-            {{0f, 0f, 0.90f}, {-0.65f, 0.15f, 0.65f}, {0.68f, 0.16f, 0.62f}},
-            {{0f, 0f, 0.96f}, {-0.72f, 0.14f, 0.68f}, {0.70f, 0.16f, 0.68f}}
-    };
+    private final float[] cx = new float[]{0.05f, 0.36f, 0.72f, 0.18f, 0.56f, 0.88f};
+    private final float[] cy = new float[]{0.11f, 0.08f, 0.14f, 0.21f, 0.19f, 0.26f};
+    private final float[] cScale = new float[]{1.35f, 1.55f, 1.25f, 1.10f, 1.30f, 1.00f};
+    private final float[] cSpeed = new float[]{0.0055f, 0.0040f, 0.0068f, 0.0082f, 0.0060f, 0.0092f};
+
+    private Object cloudRuntimeShader; // android.graphics.RuntimeShader on API 33+
+    private final Paint cloudShaderPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
 
     private static final int FIREFLY_COUNT = 16;
     private final float[] ffX = new float[FIREFLY_COUNT];
@@ -69,11 +131,6 @@ public class WeatherEffectView extends View {
     private final float[] pSpeed = new float[PARTICLE_COUNT];
     private final float[] pSize = new float[PARTICLE_COUNT];
     private final float[] pPhase = new float[PARTICLE_COUNT];
-
-    private final float[] cx = new float[]{0.08f, 0.44f, 0.78f, 0.24f, 0.66f};
-    private final float[] cy = new float[]{0.12f, 0.09f, 0.16f, 0.23f, 0.25f};
-    private final float[] cScale = new float[]{1.15f, 1.35f, 1.05f, 0.92f, 1.00f};
-    private final float[] cSpeed = new float[]{0.0055f, 0.0040f, 0.0068f, 0.0085f, 0.0074f};
 
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
@@ -188,9 +245,19 @@ public class WeatherEffectView extends View {
 
     private void restartLoopIfNeeded() {
         removeCallbacks(frameRunnable);
-        if (active && effectEnabled && condition != null) {
+        if (active && effectEnabled && condition != null && !isReducedMotion()) {
             lastFrameMs = SystemClock.uptimeMillis();
             postDelayed(frameRunnable, FRAME_DELAY_MS);
+        }
+    }
+
+    private boolean isReducedMotion() {
+        try {
+            return Settings.Global.getFloat(
+                    getContext().getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -588,28 +655,80 @@ public class WeatherEffectView extends View {
     }
 
     private void drawProminentClouds(Canvas canvas, int w, int h, boolean night, float densityMul) {
-        float baseR = Math.min(w, h) * 0.095f;
+        boolean storm = (condition == WeatherManager.Condition.STORM);
+        boolean rain = (condition == WeatherManager.Condition.RAIN);
+
+        // Android 13+ (API 33+): GPU-accelerated domain-warped 4-octave FBM volumetric clouds
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                if (cloudRuntimeShader == null) {
+                    cloudRuntimeShader = new RuntimeShader(VOLUMETRIC_CLOUDS_AGSL);
+                }
+                RuntimeShader shader = (RuntimeShader) cloudRuntimeShader;
+                shader.setFloatUniform("uResolution", (float) w, (float) h);
+                shader.setFloatUniform("uTime", elapsedSec);
+                shader.setFloatUniform("uDensity", densityMul * (storm ? 0.66f : (night ? 0.44f : 0.54f)));
+                shader.setFloatUniform("uSpeed", (storm || condition == WeatherManager.Condition.WIND) ? 2.1f : 1.0f);
+
+                if (storm) {
+                    shader.setColorUniform("uShadowColor", Color.rgb(18, 26, 44));
+                    shader.setColorUniform("uMidColor", Color.rgb(46, 62, 92));
+                    shader.setColorUniform("uHighlightColor", Color.rgb(122, 152, 198));
+                } else if (night) {
+                    shader.setColorUniform("uShadowColor", Color.rgb(16, 24, 42));
+                    shader.setColorUniform("uMidColor", Color.rgb(54, 74, 108));
+                    shader.setColorUniform("uHighlightColor", Color.rgb(156, 186, 224));
+                } else if (rain) {
+                    shader.setColorUniform("uShadowColor", Color.rgb(30, 42, 62));
+                    shader.setColorUniform("uMidColor", Color.rgb(86, 104, 132));
+                    shader.setColorUniform("uHighlightColor", Color.rgb(176, 196, 218));
+                } else {
+                    // Crisp OLED-friendly silver-champagne daytime cloud strata
+                    shader.setColorUniform("uShadowColor", Color.rgb(34, 46, 68));
+                    shader.setColorUniform("uMidColor", Color.rgb(112, 132, 162));
+                    shader.setColorUniform("uHighlightColor", Color.rgb(224, 232, 244));
+                }
+
+                cloudShaderPaint.setShader(shader);
+                canvas.drawRect(0f, 0f, w, h * 0.72f, cloudShaderPaint);
+                cloudShaderPaint.setShader(null);
+                return;
+            } catch (Exception ignored) {
+                // Fall through to layered atmospheric strata renderer
+            }
+        }
+
+        // Android 8-12 fallback: silky elongated horizontal volumetric mist strata (never cartoon circles!)
+        float minD = Math.min(w, h);
         for (int i = 0; i < CLOUD_COUNT; i++) {
             float x = cx[i] * w;
-            float y = cy[i] * h;
-            float sc = cScale[i] * baseR;
-            float[][] lobes = CLOUD_LOBES[i];
-            for (float[] lb : lobes) {
-                float lx = x + lb[0] * sc;
-                float ly = y + lb[1] * sc;
-                float lr = lb[2] * sc * 1.18f;
-                int aTop = Math.min(255, Math.round((night ? 0.10f : 0.14f) * densityMul * 255f));
-                int aMid = Math.min(255, Math.round((night ? 0.045f : 0.065f) * densityMul * 255f));
-                fillPaint.setAlpha(255); // gradient alphas are absolute; don't inherit a leftover paint alpha
-                fillPaint.setShader(new RadialGradient(
-                        lx, ly - lr * 0.22f, lr,
-                        night
-                                ? new int[]{Color.argb(aTop, 186, 206, 230), Color.argb(aMid, 110, 134, 162), 0x003C4C62}
-                                : new int[]{Color.argb(aTop, 236, 242, 248), Color.argb(aMid, 196, 208, 222), 0x0094A3B8},
-                        new float[]{0f, 0.52f, 1f},
-                        Shader.TileMode.CLAMP));
-                canvas.drawCircle(lx, ly, lr, fillPaint);
-            }
+            float y = cy[i] * h + (float) Math.sin(elapsedSec * 0.35f + i * 1.3f) * minD * 0.012f;
+            float halfW = minD * (0.34f + (i % 3) * 0.10f) * cScale[i];
+            float halfH = minD * (0.065f + (i % 2) * 0.022f) * cScale[i];
+
+            int aCore = Math.min(255, Math.round((storm ? 0.16f : (night ? 0.11f : 0.14f)) * densityMul * 255f));
+            int aMid = Math.min(255, Math.round(aCore * 0.48f));
+
+            int cTop = storm ? Color.argb(aCore, 118, 144, 186)
+                    : (night ? Color.argb(aCore, 152, 182, 222) : Color.argb(aCore, 222, 232, 246));
+            int cMid = storm ? Color.argb(aMid, 48, 64, 94)
+                    : (night ? Color.argb(aMid, 58, 78, 114) : Color.argb(aMid, 124, 142, 170));
+
+            Shader horizGrad = new LinearGradient(
+                    x - halfW, y, x + halfW, y,
+                    new int[]{0x00FFFFFF, 0x66FFFFFF, 0xFFFFFFFF, 0x66FFFFFF, 0x00FFFFFF},
+                    new float[]{0f, 0.22f, 0.50f, 0.78f, 1f},
+                    Shader.TileMode.CLAMP);
+            Shader vertGrad = new LinearGradient(
+                    x, y - halfH, x, y + halfH,
+                    new int[]{0x00000000, cTop, cMid, 0x00000000},
+                    new float[]{0f, 0.32f, 0.68f, 1f},
+                    Shader.TileMode.CLAMP);
+
+            fillPaint.setAlpha(255);
+            fillPaint.setShader(new ComposeShader(vertGrad, horizGrad, PorterDuff.Mode.MULTIPLY));
+            ovalF.set(x - halfW, y - halfH, x + halfW, y + halfH);
+            canvas.drawOval(ovalF, fillPaint);
         }
         fillPaint.setShader(null);
     }

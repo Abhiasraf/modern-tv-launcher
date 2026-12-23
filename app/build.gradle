@@ -16,8 +16,8 @@ android {
         applicationId 'com.asraf.launcher'
         minSdk 26
         targetSdk 34
-        versionCode 45
-        versionName '3.6.6'
+        versionCode 46
+        versionName '3.7.0'
     }
 
     androidResources {

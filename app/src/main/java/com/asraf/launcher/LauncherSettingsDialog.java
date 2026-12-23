@@ -266,6 +266,8 @@ public class LauncherSettingsDialog extends Dialog {
 
         contentScroll = new ScrollView(getContext());
         contentScroll.setVerticalScrollBarEnabled(false);
+        contentScroll.setVerticalFadingEdgeEnabled(true);
+        contentScroll.setFadingEdgeLength(dp(24));
 
         contentPane = new LinearLayout(getContext());
         contentPane.setOrientation(LinearLayout.VERTICAL);
