@@ -128,7 +128,7 @@ public class RefractiveGlassDrawable extends Drawable {
     private void startBeamAnimator() {
         stopBeamAnimator();
         beamAnimator = ValueAnimator.ofFloat(0f, 360f);
-        beamAnimator.setDuration(2800L);
+        beamAnimator.setDuration(6500L);
         beamAnimator.setRepeatCount(ValueAnimator.INFINITE);
         beamAnimator.setRepeatMode(ValueAnimator.RESTART);
         beamAnimator.setInterpolator(new LinearInterpolator());
@@ -150,8 +150,8 @@ public class RefractiveGlassDrawable extends Drawable {
         stopSheenSweep();
         sheenProgress = 0f;
         sheenAnimator = ValueAnimator.ofFloat(0f, 1f);
-        sheenAnimator.setDuration(520L);
-        sheenAnimator.setInterpolator(new DecelerateInterpolator(1.8f));
+        sheenAnimator.setDuration(850L);
+        sheenAnimator.setInterpolator(new DecelerateInterpolator(2.0f));
         sheenAnimator.addUpdateListener(a -> {
             sheenProgress = (Float) a.getAnimatedValue();
             invalidateSelf();
@@ -209,26 +209,42 @@ public class RefractiveGlassDrawable extends Drawable {
         }
 
         if (focused) {
-            int accent = (toneColor != 0) ? (0xFF000000 | (toneColor & 0x00FFFFFF)) : 0xFF38BDF8;
-            int accentSoft = Color.argb(185, Color.red(accent), Color.green(accent), Color.blue(accent));
-            int cyanTip = 0xFF7DD3FC;
+            int accent = (toneColor != 0) ? (0xFF000000 | (toneColor & 0x00FFFFFF)) : 0xFFD0BCFF;
+            int ar = Color.red(accent);
+            int ag = Color.green(accent);
+            int ab = Color.blue(accent);
+            // 100% app-color-matched luminous tint (no hardcoded cyan!)
+            int accentRim = Color.argb(148, ar, ag, ab);
+            int accentMid = Color.argb(215, ar, ag, ab);
+            int accentBright = Color.argb(245,
+                    Math.min(255, ar + Math.round((255 - ar) * 0.58f)),
+                    Math.min(255, ag + Math.round((255 - ag) * 0.58f)),
+                    Math.min(255, ab + Math.round((255 - ab) * 0.58f)));
+            int accentPeak = Color.argb(255,
+                    Math.min(255, ar + Math.round((255 - ar) * 0.85f)),
+                    Math.min(255, ag + Math.round((255 - ag) * 0.85f)),
+                    Math.min(255, ab + Math.round((255 - ab) * 0.85f)));
 
-            // Quiet static base rim beneath the orbiting Border Beam
-            borderPaint.setShader(null);
-            borderPaint.setColor(0x36FFFFFF);
+            // Full app-color-matched resting focus rim underneath the slow liquid-silk beam
+            borderPaint.setShader(new LinearGradient(
+                    0f, 0f, w, h,
+                    new int[]{accentBright, accentRim, Color.argb(95, ar, ag, ab)},
+                    new float[]{0f, 0.52f, 1f},
+                    Shader.TileMode.CLAMP));
 
             beamSweep = new SweepGradient(
                     w * 0.5f, h * 0.5f,
                     new int[]{
                             0x00000000,
                             0x00000000,
-                            accentSoft,
-                            cyanTip,
-                            0xFFFFFFFF,
-                            accentSoft,
+                            accentRim,
+                            accentMid,
+                            accentBright,
+                            accentPeak,
+                            accentMid,
                             0x00000000
                     },
-                    new float[]{0f, 0.62f, 0.78f, 0.88f, 0.94f, 0.98f, 1f});
+                    new float[]{0f, 0.52f, 0.68f, 0.80f, 0.89f, 0.94f, 0.98f, 1f});
             beamPaint.setShader(beamSweep);
             beamGlowPaint.setShader(beamSweep);
         } else {
@@ -293,14 +309,14 @@ public class RefractiveGlassDrawable extends Drawable {
             beamMatrix.setRotate(beamAngle, r.left + w * 0.5f, r.top + h * 0.5f);
             beamSweep.setLocalMatrix(beamMatrix);
 
-            // Soft outer halo stroke
-            beamGlowPaint.setStrokeWidth(strokeW * 2.4f);
-            beamGlowPaint.setAlpha(72);
+            // Soft outer halo stroke in app's own color
+            beamGlowPaint.setStrokeWidth(strokeW * 2.6f);
+            beamGlowPaint.setAlpha(64);
             canvas.drawRoundRect(strokeF, strokeRadius, strokeRadius, beamGlowPaint);
 
-            // Crisp specular comet stroke
-            beamPaint.setStrokeWidth(strokeW);
-            beamPaint.setAlpha(255);
+            // Crisp specular silk comet stroke
+            beamPaint.setStrokeWidth(strokeW * 1.05f);
+            beamPaint.setAlpha(235);
             canvas.drawRoundRect(strokeF, strokeRadius, strokeRadius, beamPaint);
         }
     }

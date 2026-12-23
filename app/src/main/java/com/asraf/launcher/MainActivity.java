@@ -1865,26 +1865,26 @@ public class MainActivity extends Activity {
         v.animate()
                 .scaleX(target)
                 .scaleY(target)
-                .setDuration(200)
-                .setInterpolator(springSettleInterpolator)
+                .setDuration(300)
+                .setInterpolator(moveInterpolator)
                 .start();
     }
 
-    /** bencho Image Accordion: focused hero swells & lifts while neighbors gently recede. */
+    /** Calm Image Accordion: focused hero gently swells & lifts while neighbors soften. */
     private void applyHeroAccordionFocus(int focusedIdx) {
         for (int i = 0; i < heroCardViews.size(); i++) {
             View card = heroCardViews.get(i);
             int d = Math.abs(i - focusedIdx);
-            float targetScale = (d == 0) ? 1.055f : (d == 1 ? 0.968f : 0.945f);
-            float targetLift = (d == 0) ? -dp(5) : 0f;
-            float targetAlpha = (d == 0) ? 1.0f : (d == 1 ? 0.84f : 0.76f);
+            float targetScale = (d == 0) ? 1.045f : (d == 1 ? 0.982f : 0.968f);
+            float targetLift = (d == 0) ? -dp(4) : 0f;
+            float targetAlpha = (d == 0) ? 1.0f : (d == 1 ? 0.88f : 0.82f);
             card.animate()
                     .scaleX(targetScale)
                     .scaleY(targetScale)
                     .translationY(targetLift)
                     .alpha(targetAlpha)
-                    .setDuration(240)
-                    .setInterpolator(springSettleInterpolator)
+                    .setDuration(340)
+                    .setInterpolator(moveInterpolator)
                     .start();
         }
     }
@@ -1899,27 +1899,27 @@ public class MainActivity extends Activity {
                     .scaleY(1.0f)
                     .translationY(0f)
                     .alpha(1.0f)
-                    .setDuration(220)
-                    .setInterpolator(springSettleInterpolator)
+                    .setDuration(320)
+                    .setInterpolator(moveInterpolator)
                     .start();
         }
     }
 
-    /** bencho Compact Magnifying Dock Wave: focused tile swells & lifts with neighbor falloff. */
+    /** Calm Compact Magnifying Dock: focused tile gently swells & lifts with subtle neighbor falloff. */
     private void applyDockWaveFocus(int focusedIdx) {
         for (int i = 0; i < dockItemViews.size(); i++) {
             View item = dockItemViews.get(i);
             int d = Math.abs(i - focusedIdx);
-            float targetScale = (d == 0) ? 1.11f : (d == 1 ? 1.04f : 0.98f);
-            float targetLift = (d == 0) ? -dpF(4f) : (d == 1 ? -dpF(1.5f) : 0f);
-            float targetAlpha = (d == 0) ? 1.0f : (d == 1 ? 0.94f : 0.82f);
+            float targetScale = (d == 0) ? 1.08f : (d == 1 ? 1.025f : 0.99f);
+            float targetLift = (d == 0) ? -dpF(3f) : (d == 1 ? -dpF(1f) : 0f);
+            float targetAlpha = (d == 0) ? 1.0f : (d == 1 ? 0.94f : 0.86f);
             item.animate()
                     .scaleX(targetScale)
                     .scaleY(targetScale)
                     .translationY(targetLift)
                     .alpha(targetAlpha)
-                    .setDuration(210)
-                    .setInterpolator(springSettleInterpolator)
+                    .setDuration(300)
+                    .setInterpolator(moveInterpolator)
                     .start();
         }
     }
@@ -1934,8 +1934,8 @@ public class MainActivity extends Activity {
                     .scaleY(1.0f)
                     .translationY(0f)
                     .alpha(1.0f)
-                    .setDuration(200)
-                    .setInterpolator(springSettleInterpolator)
+                    .setDuration(280)
+                    .setInterpolator(moveInterpolator)
                     .start();
         }
     }
