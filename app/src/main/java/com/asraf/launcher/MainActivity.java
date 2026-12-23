@@ -1837,7 +1837,8 @@ public class MainActivity extends Activity {
         boolean effects = prefs.isWeatherEffectsEnabled();
         weatherEffectView.setEffectEnabled(effects);
         if (effects) {
-            weatherEffectView.setWeather(currentWeather.condition, currentWeather.windy);
+            weatherEffectView.setWeather(
+                    currentWeather.condition, currentWeather.windy, currentWeather.cloudCoverPct);
         }
     }
 

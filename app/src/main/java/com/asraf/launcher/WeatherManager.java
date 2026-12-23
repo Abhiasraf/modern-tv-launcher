@@ -114,6 +114,7 @@ public class WeatherManager {
         public final int weatherCode;
         public final float windKmh;
         public final boolean isDay;
+        public final int cloudCoverPct; // 0..100 real Open-Meteo cloud_cover (or estimated from weatherCode)
         public final String city;
         public final Condition condition;
         public final boolean windy;
@@ -122,11 +123,11 @@ public class WeatherManager {
 
         public WeatherData(float tempC, int weatherCode, float windKmh, boolean isDay, String city,
                            List<HourPoint> hourly, List<DayPoint> daily) {
-            this(tempC, tempC, -1, -1f, weatherCode, windKmh, isDay, city, hourly, daily);
+            this(tempC, tempC, -1, -1f, weatherCode, windKmh, isDay, -1, city, hourly, daily);
         }
 
         public WeatherData(float tempC, float feelsLikeC, int humidityPct, float uvIndex,
-                           int weatherCode, float windKmh, boolean isDay, String city,
+                           int weatherCode, float windKmh, boolean isDay, int cloudCoverPct, String city,
                            List<HourPoint> hourly, List<DayPoint> daily) {
             this.tempC = tempC;
             this.feelsLikeC = feelsLikeC;
@@ -135,11 +136,25 @@ public class WeatherManager {
             this.weatherCode = weatherCode;
             this.windKmh = windKmh;
             this.isDay = isDay;
+            this.cloudCoverPct = (cloudCoverPct >= 0 && cloudCoverPct <= 100)
+                    ? cloudCoverPct
+                    : estimateCloudCoverFromCode(weatherCode);
             this.city = city == null ? "" : city;
             this.windy = windKmh >= 22f;
             this.condition = mapCondition(weatherCode, windKmh, isDay);
             this.hourly = hourly == null ? new ArrayList<>() : hourly;
             this.daily = daily == null ? new ArrayList<>() : daily;
+        }
+
+        public static int estimateCloudCoverFromCode(int code) {
+            if (code == 0) return 4;
+            if (code == 1) return 24;
+            if (code == 2) return 56;
+            if (code == 3) return 94;
+            if (code == 45 || code == 48) return 88;
+            if (code >= 95) return 100;
+            if ((code >= 51 && code <= 67) || (code >= 71 && code <= 86)) return 86;
+            return 50;
         }
 
         public String formatTemp(boolean useFahrenheit) {
@@ -221,11 +236,13 @@ public class WeatherManager {
 
     public static WeatherData getCached(LauncherPrefs prefs) {
         if (!prefs.hasCachedWeather()) return null;
+        float t = prefs.getCachedTempC();
         return new WeatherData(
-                prefs.getCachedTempC(),
+                t, t, -1, -1f,
                 prefs.getCachedWeatherCode(),
                 prefs.getCachedWindKmh(),
                 prefs.getCachedIsDay(),
+                prefs.getCachedCloudCoverPct(),
                 prefs.getResolvedCity(),
                 null,
                 null);
@@ -265,7 +282,7 @@ public class WeatherManager {
 
             String url = String.format(Locale.US,
                     "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
-                            + "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day,uv_index"
+                            + "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day,uv_index,cloud_cover"
                             + "&hourly=temperature_2m,weather_code,precipitation_probability,is_day,wind_speed_10m,relative_humidity_2m"
                             + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max,sunrise,sunset,wind_speed_10m_max"
                             + "&forecast_days=7&timezone=auto&temperature_unit=celsius&wind_speed_unit=kmh",
@@ -284,14 +301,15 @@ public class WeatherManager {
             int code = current.optInt("weather_code", 0);
             float windKmh = (float) current.optDouble("wind_speed_10m", 0.0);
             boolean isDay = current.optInt("is_day", 1) == 1;
+            int cloudCoverPct = current.has("cloud_cover") ? current.optInt("cloud_cover", -1) : -1;
             String currentTimeStr = current.optString("time", "");
 
             List<HourPoint> allHourly = parseAllHourly(json.optJSONObject("hourly"), currentTimeStr);
             List<DayPoint> daily = parseDaily(json.optJSONObject("daily"), allHourly, currentTimeStr);
             List<HourPoint> upcoming = daily.isEmpty() ? allHourly : daily.get(0).hours;
 
-            prefs.saveCachedWeather(tempC, code, windKmh, isDay);
-            return new WeatherData(tempC, feelsLikeC, humidityPct, uvIndex, code, windKmh, isDay, city, upcoming, daily);
+            prefs.saveCachedWeather(tempC, code, windKmh, isDay, cloudCoverPct);
+            return new WeatherData(tempC, feelsLikeC, humidityPct, uvIndex, code, windKmh, isDay, cloudCoverPct, city, upcoming, daily);
         } catch (Exception ignored) {
             return getCached(prefs);
         }

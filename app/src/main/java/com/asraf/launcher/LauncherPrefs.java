@@ -300,11 +300,16 @@ public class LauncherPrefs {
     }
 
     public void saveCachedWeather(float tempC, int weatherCode, float windKmh, boolean isDay) {
+        saveCachedWeather(tempC, weatherCode, windKmh, isDay, -1);
+    }
+
+    public void saveCachedWeather(float tempC, int weatherCode, float windKmh, boolean isDay, int cloudCoverPct) {
         prefs.edit()
                 .putFloat(KEY_CACHE_TEMP, tempC)
                 .putInt(KEY_CACHE_CODE, weatherCode)
                 .putFloat(KEY_CACHE_WIND, windKmh)
                 .putBoolean(KEY_CACHE_IS_DAY, isDay)
+                .putInt("weather_cache_cloud_cover", cloudCoverPct)
                 .putLong(KEY_CACHE_TIME, System.currentTimeMillis())
                 .apply();
     }
@@ -327,6 +332,10 @@ public class LauncherPrefs {
 
     public boolean getCachedIsDay() {
         return prefs.getBoolean(KEY_CACHE_IS_DAY, true);
+    }
+
+    public int getCachedCloudCoverPct() {
+        return prefs.getInt("weather_cache_cloud_cover", -1);
     }
 
     public long getCachedWeatherTime() {

@@ -1,6 +1,7 @@
 package com.asraf.launcher;
 
 import android.content.Context;
+import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ComposeShader;
@@ -62,16 +63,20 @@ public class WeatherEffectView extends View {
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
     private final Paint rayPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+    private final Paint cloudFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
     private final Paint boltPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path wedgePath = new Path();
     private final Path windPath = new Path();
     private final Path moonPath = new Path();
     private final Path boltPath = new Path();
+    private final Path cloudPath = new Path();
     private final RectF ovalF = new RectF();
+    private float cachedCloudBlurPx = -1f;
     private final Random random = new Random(42L);
 
     private WeatherManager.Condition condition = null;
     private boolean windy = false;
+    private float cloudIntensity = 0.5f; // 0.0 (clear) .. 1.0 (heavy overcast), driven by real cloud_cover %
     private boolean effectEnabled = true;
     private boolean active = false;
     private long lastFrameMs = 0L;
@@ -113,6 +118,8 @@ public class WeatherEffectView extends View {
         boltPaint.setStrokeCap(Paint.Cap.ROUND);
         boltPaint.setStrokeJoin(Paint.Join.ROUND);
 
+        cloudFillPaint.setStyle(Paint.Style.FILL);
+
         initParticles();
     }
 
@@ -152,8 +159,23 @@ public class WeatherEffectView extends View {
     }
 
     public void setWeather(WeatherManager.Condition condition, boolean windy) {
+        setWeather(condition, windy, -1);
+    }
+
+    public void setWeather(WeatherManager.Condition condition, boolean windy, int cloudCoverPct) {
         this.condition = condition;
         this.windy = windy;
+        if (cloudCoverPct >= 0 && cloudCoverPct <= 100) {
+            this.cloudIntensity = cloudCoverPct / 100f;
+        } else if (condition == WeatherManager.Condition.STORM) {
+            this.cloudIntensity = 1.0f;
+        } else if (condition == WeatherManager.Condition.CLOUDY
+                || condition == WeatherManager.Condition.RAIN
+                || condition == WeatherManager.Condition.SNOW) {
+            this.cloudIntensity = 0.78f;
+        } else {
+            this.cloudIntensity = 0.0f;
+        }
         restartLoopIfNeeded();
         invalidate();
     }
@@ -330,25 +352,31 @@ public class WeatherEffectView extends View {
                     condition != WeatherManager.Condition.RAIN
                             && condition != WeatherManager.Condition.STORM
                             && condition != WeatherManager.Condition.SNOW);
-        } else if (condition == WeatherManager.Condition.SUN || condition == WeatherManager.Condition.WIND) {
+        } else if (condition == WeatherManager.Condition.SUN
+                || condition == WeatherManager.Condition.WIND) {
             drawDynamicSun(canvas, w, h, hour);
         }
 
         if (condition == WeatherManager.Condition.CLOUDY) {
-            drawProminentClouds(canvas, w, h, night, 0.80f);
+            drawProminentClouds(canvas, w, h, night, Math.max(0.28f, cloudIntensity));
         } else if (condition == WeatherManager.Condition.STORM) {
-            drawProminentClouds(canvas, w, h, true, 0.85f);
+            drawProminentClouds(canvas, w, h, true, Math.max(0.85f, cloudIntensity));
             drawRainLines(canvas, w, h, 11f, 20f, 12f, true);
             drawLightning(canvas, w, h);
         } else if (condition == WeatherManager.Condition.RAIN) {
-            drawProminentClouds(canvas, w, h, night, 0.65f);
+            drawProminentClouds(canvas, w, h, night, Math.max(0.65f, cloudIntensity));
             drawRainLines(canvas, w, h, windy ? 9f : 6f, 18f, 10f, false);
         } else if (condition == WeatherManager.Condition.SNOW) {
-            drawProminentClouds(canvas, w, h, night, 0.55f);
+            drawProminentClouds(canvas, w, h, night, Math.max(0.55f, cloudIntensity));
             drawSnow(canvas, w, h);
         } else if (condition == WeatherManager.Condition.WIND) {
-            drawProminentClouds(canvas, w, h, night, 0.45f);
+            if (cloudIntensity >= 0.18f) {
+                drawProminentClouds(canvas, w, h, night, cloudIntensity * 0.75f);
+            }
             drawWind(canvas, w, h);
+        } else if (cloudIntensity >= 0.18f) {
+            // Mostly clear / scattered clouds: whisper-soft mist layered gently with sun or moon
+            drawProminentClouds(canvas, w, h, night, cloudIntensity * 0.68f);
         }
     }
 
@@ -579,113 +607,145 @@ public class WeatherEffectView extends View {
     }
 
     /**
-     * Combined Option 1 + 2: High-Horizon Soft-Focus Overcast Diffusion.
-     * Velvety, heavily out-of-focus slate-blue/silver atmospheric mist confined strictly to
-     * the top ~32% bezel, fading seamlessly into pure OLED obsidian above the Watch Now cards.
+     * Sculpted, soft-focus Apple-Weather-style clouds confined strictly to the upper ~30% sky,
+     * scaled dynamically by real Open-Meteo cloud_cover intensity (0..1):
+     * - Draws a subtle atmospheric overcast horizon wash behind the top bar
+     * - Draws 2..5 cohesive, flat-bottomed billowing cumulus cloud silhouettes (unified Path +
+     *   top-lit silver -> slate LinearGradient + GPU BlurMaskFilter) drifting slowly across the top sky
+     * - Zero overlapping circle rings, zero distraction behind the Watch Now cards
      */
-    private void drawProminentClouds(Canvas canvas, int w, int h, boolean night, float densityMul) {
+    private void drawProminentClouds(Canvas canvas, int w, int h, boolean night, float intensity) {
+        float cov = Math.max(0.18f, Math.min(1.0f, intensity));
         boolean storm = (condition == WeatherManager.Condition.STORM);
         boolean rain = (condition == WeatherManager.Condition.RAIN);
+        float heavy = smoothstep(0.55f, 1.0f, cov);
 
-        // Palette: restrained dark-room OLED slate-blue & silver overcast
-        int rHi, gHi, bHi, rMid, gMid, bMid;
+        // Top-lit cloud ridge & cool slate underbelly colors
+        int rTop, gTop, bTop, rMid, gMid, bMid, rBot, gBot, bBot;
         if (storm) {
-            rHi = 104; gHi = 126; bHi = 158;
-            rMid = 36; gMid = 48; bMid = 72;
+            rTop = 148; gTop = 166; bTop = 196;
+            rMid = 72;  gMid = 88;  bMid = 118;
+            rBot = 28;  gBot = 38;  bBot = 58;
         } else if (night) {
-            rHi = 116; gHi = 138; bHi = 172;
-            rMid = 42; gMid = 56; bMid = 84;
+            rTop = 176; gTop = 196; bTop = 228;
+            rMid = 82;  gMid = 102; bMid = 136;
+            rBot = 26;  gBot = 38;  bBot = 62;
         } else if (rain) {
-            rHi = 132; gHi = 150; bHi = 176;
-            rMid = 52; gMid = 66; bMid = 90;
+            rTop = 186; gTop = 200; bTop = 220;
+            rMid = 96;  gMid = 112; bMid = 136;
+            rBot = 38;  gBot = 48;  bBot = 66;
         } else {
-            // Soft silver-slate daytime overcast (matches approved mockup)
-            rHi = 158; gHi = 176; bHi = 198;
-            rMid = 66; gMid = 84; bMid = 110;
+            // Crisp daylight silver-white cloud tops over cool slate-blue underbellies
+            rTop = Math.round(226 - heavy * 24); gTop = Math.round(234 - heavy * 22); bTop = Math.round(246 - heavy * 18);
+            rMid = Math.round(126 - heavy * 22); gMid = Math.round(142 - heavy * 20); bMid = Math.round(166 - heavy * 18);
+            rBot = 44; gBot = 56; bBot = 78;
         }
 
-        float horizonH = h * 0.44f;
-        float speed = (storm || condition == WeatherManager.Condition.WIND) ? 1.8f : 1.0f;
-        float t = elapsedSec * 0.14f * speed;
-
-        // Vertical ceiling fade mask: ensures clouds vanish cleanly into pure OLED black above Watch Now cards
-        Shader vertFade = new LinearGradient(
-                0f, 0f, 0f, horizonH,
-                new int[]{0xFFFFFFFF, 0xCCFFFFFF, 0x44FFFFFF, 0x00FFFFFF},
-                new float[]{0f, 0.42f, 0.74f, 1f},
-                Shader.TileMode.CLAMP);
-
-        // 1. Subtle velvety top-bezel overcast wash
-        int washTop = Math.min(255, Math.round((night ? 0.16f : 0.22f) * densityMul * 255f));
-        int washMid = Math.min(255, Math.round(washTop * 0.45f));
+        // 1. Soft atmospheric overcast wash fading smoothly across the upper-to-mid sky
+        float skyH = h * (0.48f + cov * 0.16f);
+        int washTop = Math.min(255, Math.round((night ? 0.20f : 0.28f) * (0.55f + 0.45f * cov) * 255f));
         fillPaint.setAlpha(255);
         fillPaint.setShader(new LinearGradient(
-                0f, 0f, 0f, horizonH * 0.92f,
+                0f, 0f, 0f, skyH,
                 new int[]{
                         Color.argb(washTop, rMid, gMid, bMid),
-                        Color.argb(washMid, rMid, gMid, bMid),
+                        Color.argb(Math.round(washTop * 0.45f), rBot, gBot, bBot),
                         0x00000000
                 },
-                new float[]{0f, 0.52f, 1f},
+                new float[]{0f, 0.55f, 1f},
                 Shader.TileMode.CLAMP));
-        canvas.drawRect(0f, 0f, w, horizonH, fillPaint);
-
-        // 2. Primary out-of-focus overcast light pool drifting gently across upper-center sky
-        float c1x = w * (0.52f + 0.08f * (float) Math.sin(t * 0.85f));
-        float c1y = -h * 0.04f + h * 0.02f * (float) Math.cos(t * 0.65f);
-        float c1r = w * 0.44f;
-        float breathe1 = 0.88f + 0.12f * (float) Math.sin(t * 1.1f);
-        int a1Peak = Math.min(255, Math.round((night ? 0.24f : 0.34f) * densityMul * breathe1 * 255f));
-        int a1Mid = Math.min(255, Math.round(a1Peak * 0.48f));
-        Shader pool1 = new RadialGradient(
-                c1x, c1y, c1r,
-                new int[]{
-                        Color.argb(a1Peak, rHi, gHi, bHi),
-                        Color.argb(a1Mid, rMid, gMid, bMid),
-                        0x00000000
-                },
-                new float[]{0f, 0.50f, 1f},
-                Shader.TileMode.CLAMP);
-        rayPaint.setAlpha(255);
-        rayPaint.setShader(new ComposeShader(pool1, vertFade, PorterDuff.Mode.MULTIPLY));
-        canvas.drawRect(0f, 0f, w, horizonH, rayPaint);
-
-        // 3. Secondary soft mist swell upper-left (out-of-phase drift)
-        float c2x = w * (0.22f + 0.07f * (float) Math.cos(t * 0.70f + 1.2f));
-        float c2y = h * 0.02f;
-        float c2r = w * 0.34f;
-        int a2Peak = Math.min(255, Math.round((night ? 0.14f : 0.20f) * densityMul * 255f));
-        Shader pool2 = new RadialGradient(
-                c2x, c2y, c2r,
-                new int[]{
-                        Color.argb(a2Peak, rHi, gHi, bHi),
-                        Color.argb(Math.round(a2Peak * 0.40f), rMid, gMid, bMid),
-                        0x00000000
-                },
-                new float[]{0f, 0.55f, 1f},
-                Shader.TileMode.CLAMP);
-        rayPaint.setShader(new ComposeShader(pool2, vertFade, PorterDuff.Mode.MULTIPLY));
-        canvas.drawRect(0f, 0f, w, horizonH, rayPaint);
-
-        // 4. Tertiary soft mist swell upper-right (balances top-right AirPlay/Customize bar)
-        float c3x = w * (0.80f + 0.06f * (float) Math.sin(t * 0.62f + 2.4f));
-        float c3y = h * 0.01f;
-        float c3r = w * 0.32f;
-        int a3Peak = Math.min(255, Math.round((night ? 0.13f : 0.18f) * densityMul * 255f));
-        Shader pool3 = new RadialGradient(
-                c3x, c3y, c3r,
-                new int[]{
-                        Color.argb(a3Peak, rHi, gHi, bHi),
-                        Color.argb(Math.round(a3Peak * 0.42f), rMid, gMid, bMid),
-                        0x00000000
-                },
-                new float[]{0f, 0.55f, 1f},
-                Shader.TileMode.CLAMP);
-        rayPaint.setShader(new ComposeShader(pool3, vertFade, PorterDuff.Mode.MULTIPLY));
-        canvas.drawRect(0f, 0f, w, horizonH, rayPaint);
-
-        rayPaint.setShader(null);
+        canvas.drawRect(0f, 0f, w, skyH, fillPaint);
         fillPaint.setShader(null);
+
+        // 2. Unified soft-focus sculpted cumulus clouds drifting across upper AND mid sky
+        float blurPx = Math.max(10f, Math.min(w, h) * 0.020f);
+        if (Math.abs(blurPx - cachedCloudBlurPx) > 0.5f) {
+            cachedCloudBlurPx = blurPx;
+            cloudFillPaint.setMaskFilter(new BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL));
+        }
+
+        // Cloud definitions: {startX, baseY, widthFrac, heightFrac, speed, opacityWeight, variant}
+        // Upper sky clouds are clearer; mid-sky clouds are wider & softer for natural depth behind cards
+        final float[][] clouds = new float[][]{
+                {0.14f, 0.15f, 0.29f, 0.110f, 0.0085f, 0.92f, 0f}, // upper-left
+                {0.62f, 0.13f, 0.33f, 0.118f, 0.0068f, 1.00f, 1f}, // upper-right
+                {0.34f, 0.36f, 0.38f, 0.135f, 0.0054f, 0.62f, 2f}, // mid-left soft depth
+                {0.82f, 0.44f, 0.36f, 0.130f, 0.0062f, 0.56f, 0f}, // mid-right soft depth
+                {0.05f, 0.26f, 0.31f, 0.112f, 0.0076f, 0.78f, 1f}, // upper-mid drift
+                {0.56f, 0.54f, 0.40f, 0.135f, 0.0046f, 0.46f, 2f}  // lower-mid distant veil
+        };
+
+        int activeCount = (cov < 0.30f) ? 2 : (cov < 0.50f ? 3 : (cov < 0.70f ? 4 : (cov < 0.88f ? 5 : 6)));
+        float speedMul = (storm || condition == WeatherManager.Condition.WIND) ? 2.0f : 1.0f;
+        float baseOpacity = (night ? 0.38f : 0.48f) * (0.62f + 0.38f * cov);
+
+        for (int i = 0; i < activeCount; i++) {
+            float[] c = clouds[i];
+            float cw = w * c[2] * (0.90f + cov * 0.18f);
+            float ch = h * c[3] * (0.88f + cov * 0.22f);
+            float span = w + cw * 1.4f;
+            float cxPos = ((c[0] * span + elapsedSec * c[4] * speedMul * w) % span) - cw * 0.7f;
+            float cyPos = h * c[1] + (float) Math.sin(elapsedSec * 0.25f + i * 1.6f) * h * 0.006f;
+
+            buildSculptedCloudPath(cloudPath, cxPos, cyPos, cw, ch, (int) c[6]);
+
+            int aTop = Math.min(255, Math.round(baseOpacity * c[5] * 255f));
+            int aMid = Math.min(255, Math.round(aTop * 0.62f));
+            int aBot = Math.min(255, Math.round(aTop * 0.12f));
+
+            cloudFillPaint.setAlpha(255);
+            cloudFillPaint.setShader(new LinearGradient(
+                    cxPos, cyPos - ch * 0.95f,
+                    cxPos, cyPos + ch * 0.28f,
+                    new int[]{
+                            Color.argb(aTop, rTop, gTop, bTop),
+                            Color.argb(aMid, rMid, gMid, bMid),
+                            Color.argb(aBot, rBot, gBot, bBot),
+                            0x00000000
+                    },
+                    new float[]{0f, 0.45f, 0.84f, 1f},
+                    Shader.TileMode.CLAMP));
+            canvas.drawPath(cloudPath, cloudFillPaint);
+        }
+        cloudFillPaint.setShader(null);
+    }
+
+    /**
+     * Builds a cohesive, flat-bottomed billowing cumulus cloud silhouette as a single Path
+     * (no overlapping internal stroke/gradient seams).
+     */
+    private void buildSculptedCloudPath(Path path, float cx, float baseY, float cw, float ch, int variant) {
+        path.reset();
+        float halfW = cw * 0.5f;
+        // Flat soft cloud base
+        ovalF.set(cx - halfW, baseY - ch * 0.34f, cx + halfW, baseY + ch * 0.24f);
+        path.addOval(ovalF, Path.Direction.CW);
+
+        if (variant == 0) {
+            // Classic asymmetric cumulus: tall center-left dome + right shoulder + outer wisps
+            ovalF.set(cx - cw * 0.30f, baseY - ch * 0.96f, cx + cw * 0.12f, baseY + ch * 0.08f);
+            path.addOval(ovalF, Path.Direction.CW);
+            ovalF.set(cx - cw * 0.04f, baseY - ch * 0.74f, cx + cw * 0.32f, baseY + ch * 0.12f);
+            path.addOval(ovalF, Path.Direction.CW);
+            ovalF.set(cx - cw * 0.44f, baseY - ch * 0.56f, cx - cw * 0.14f, baseY + ch * 0.14f);
+            path.addOval(ovalF, Path.Direction.CW);
+        } else if (variant == 1) {
+            // Wide twin-peak bank
+            ovalF.set(cx - cw * 0.14f, baseY - ch * 1.00f, cx + cw * 0.26f, baseY + ch * 0.08f);
+            path.addOval(ovalF, Path.Direction.CW);
+            ovalF.set(cx - cw * 0.36f, baseY - ch * 0.78f, cx + cw * 0.02f, baseY + ch * 0.12f);
+            path.addOval(ovalF, Path.Direction.CW);
+            ovalF.set(cx + cw * 0.12f, baseY - ch * 0.58f, cx + cw * 0.44f, baseY + ch * 0.14f);
+            path.addOval(ovalF, Path.Direction.CW);
+        } else {
+            // Sleek elongated high-altitude cumulus
+            ovalF.set(cx - cw * 0.22f, baseY - ch * 0.84f, cx + cw * 0.22f, baseY + ch * 0.10f);
+            path.addOval(ovalF, Path.Direction.CW);
+            ovalF.set(cx - cw * 0.42f, baseY - ch * 0.54f, cx - cw * 0.06f, baseY + ch * 0.14f);
+            path.addOval(ovalF, Path.Direction.CW);
+            ovalF.set(cx + cw * 0.08f, baseY - ch * 0.58f, cx + cw * 0.42f, baseY + ch * 0.14f);
+            path.addOval(ovalF, Path.Direction.CW);
+        }
     }
 
     private void drawRainLines(Canvas canvas, int w, int h, float dx, float baseLen, float varLen, boolean storm) {
