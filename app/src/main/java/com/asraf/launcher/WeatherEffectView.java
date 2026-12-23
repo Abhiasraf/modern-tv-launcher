@@ -1,15 +1,10 @@
 package com.asraf.launcher;
 
 import android.content.Context;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ComposeShader;
-import android.graphics.LightingColorFilter;
 import android.graphics.LinearGradient;
-import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
@@ -44,12 +39,7 @@ public class WeatherEffectView extends View {
     private static final int PARTICLE_COUNT = 72;
     private static final long FRAME_DELAY_MS = 33L; // ~30 fps
 
-    // Photorealistic Nano Banana volumetric cumulus cloud sky (seamless MIRROR parallax + SCREEN blend)
-    private Bitmap cloudBitmap;
-    private BitmapShader cloudShader;
-    private final Matrix cloudMatrixA = new Matrix();
-    private final Matrix cloudMatrixB = new Matrix();
-    private final Paint cloudLayerPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+    // High-Horizon Soft-Focus Overcast Diffusion (Combined Option 1 + 2)
     private float cloudDrift = 0f;
 
     private static final int FIREFLY_COUNT = 16;
@@ -122,9 +112,6 @@ public class WeatherEffectView extends View {
         boltPaint.setStyle(Paint.Style.STROKE);
         boltPaint.setStrokeCap(Paint.Cap.ROUND);
         boltPaint.setStrokeJoin(Paint.Join.ROUND);
-
-        cloudLayerPaint.setStyle(Paint.Style.FILL);
-        cloudLayerPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SCREEN));
 
         initParticles();
     }
@@ -591,69 +578,114 @@ public class WeatherEffectView extends View {
         canvas.restore();
     }
 
-    private void ensureCloudShader() {
-        if (cloudShader != null) return;
-        try {
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            cloudBitmap = BitmapFactory.decodeResource(getResources(), R.drawable.sky_clouds_volumetric, opts);
-            if (cloudBitmap != null) {
-                cloudShader = new BitmapShader(cloudBitmap, Shader.TileMode.MIRROR, Shader.TileMode.CLAMP);
-                cloudLayerPaint.setShader(cloudShader);
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
+    /**
+     * Combined Option 1 + 2: High-Horizon Soft-Focus Overcast Diffusion.
+     * Velvety, heavily out-of-focus slate-blue/silver atmospheric mist confined strictly to
+     * the top ~32% bezel, fading seamlessly into pure OLED obsidian above the Watch Now cards.
+     */
     private void drawProminentClouds(Canvas canvas, int w, int h, boolean night, float densityMul) {
-        ensureCloudShader();
-        if (cloudShader == null || cloudBitmap == null) return;
-
         boolean storm = (condition == WeatherManager.Condition.STORM);
         boolean rain = (condition == WeatherManager.Condition.RAIN);
 
-        float bw = cloudBitmap.getWidth();
-        float bh = cloudBitmap.getHeight();
-        if (bw <= 0 || bh <= 0) return;
-
-        // Subtle atmospheric lighting tint (keeps OLED dark-room balance across day/night/storm)
+        // Palette: restrained dark-room OLED slate-blue & silver overcast
+        int rHi, gHi, bHi, rMid, gMid, bMid;
         if (storm) {
-            cloudLayerPaint.setColorFilter(new LightingColorFilter(0xFF9EB4D8, 0x00000000));
+            rHi = 104; gHi = 126; bHi = 158;
+            rMid = 36; gMid = 48; bMid = 72;
         } else if (night) {
-            cloudLayerPaint.setColorFilter(new LightingColorFilter(0xFFC2D4F2, 0x00000000));
+            rHi = 116; gHi = 138; bHi = 172;
+            rMid = 42; gMid = 56; bMid = 84;
         } else if (rain) {
-            cloudLayerPaint.setColorFilter(new LightingColorFilter(0xFFCCD6E4, 0x00000000));
+            rHi = 132; gHi = 150; bHi = 176;
+            rMid = 52; gMid = 66; bMid = 90;
         } else {
-            // Crisp twilight/overcast silver-slate daytime balance
-            cloudLayerPaint.setColorFilter(new LightingColorFilter(0xFFE6ECF5, 0x00000000));
+            // Soft silver-slate daytime overcast (matches approved mockup)
+            rHi = 158; gHi = 176; bHi = 198;
+            rMid = 66; gMid = 84; bMid = 110;
         }
 
-        float scaleX = w / bw;
-        float scaleY = h / bh;
-        float baseScale = Math.max(scaleX, scaleY);
+        float horizonH = h * 0.44f;
+        float speed = (storm || condition == WeatherManager.Condition.WIND) ? 1.8f : 1.0f;
+        float t = elapsedSec * 0.14f * speed;
 
-        // Layer 1: Primary majestic slow-drifting cumulus deck
-        float driftPxA = (cloudDrift * w) % (bw * baseScale * 2f);
-        cloudMatrixA.reset();
-        cloudMatrixA.setScale(baseScale, baseScale);
-        cloudMatrixA.postTranslate(driftPxA, -h * 0.02f);
-        cloudShader.setLocalMatrix(cloudMatrixA);
+        // Vertical ceiling fade mask: ensures clouds vanish cleanly into pure OLED black above Watch Now cards
+        Shader vertFade = new LinearGradient(
+                0f, 0f, 0f, horizonH,
+                new int[]{0xFFFFFFFF, 0xCCFFFFFF, 0x44FFFFFF, 0x00FFFFFF},
+                new float[]{0f, 0.42f, 0.74f, 1f},
+                Shader.TileMode.CLAMP);
 
-        int alphaA = Math.min(255, Math.round((storm ? 0.78f : (night ? 0.68f : 0.74f)) * densityMul * 255f));
-        cloudLayerPaint.setAlpha(alphaA);
-        canvas.drawRect(0f, 0f, w, h * 0.82f, cloudLayerPaint);
+        // 1. Subtle velvety top-bezel overcast wash
+        int washTop = Math.min(255, Math.round((night ? 0.16f : 0.22f) * densityMul * 255f));
+        int washMid = Math.min(255, Math.round(washTop * 0.45f));
+        fillPaint.setAlpha(255);
+        fillPaint.setShader(new LinearGradient(
+                0f, 0f, 0f, horizonH * 0.92f,
+                new int[]{
+                        Color.argb(washTop, rMid, gMid, bMid),
+                        Color.argb(washMid, rMid, gMid, bMid),
+                        0x00000000
+                },
+                new float[]{0f, 0.52f, 1f},
+                Shader.TileMode.CLAMP));
+        canvas.drawRect(0f, 0f, w, horizonH, fillPaint);
 
-        // Layer 2: Secondary subtle counter-drifting parallax layer for living volumetric depth
-        float parallaxScale = baseScale * 1.18f;
-        float driftPxB = (-cloudDrift * w * 0.45f) % (bw * parallaxScale * 2f);
-        cloudMatrixB.reset();
-        cloudMatrixB.setScale(parallaxScale, parallaxScale);
-        cloudMatrixB.postTranslate(driftPxB + w * 0.35f, -h * 0.06f);
-        cloudShader.setLocalMatrix(cloudMatrixB);
+        // 2. Primary out-of-focus overcast light pool drifting gently across upper-center sky
+        float c1x = w * (0.52f + 0.08f * (float) Math.sin(t * 0.85f));
+        float c1y = -h * 0.04f + h * 0.02f * (float) Math.cos(t * 0.65f);
+        float c1r = w * 0.44f;
+        float breathe1 = 0.88f + 0.12f * (float) Math.sin(t * 1.1f);
+        int a1Peak = Math.min(255, Math.round((night ? 0.24f : 0.34f) * densityMul * breathe1 * 255f));
+        int a1Mid = Math.min(255, Math.round(a1Peak * 0.48f));
+        Shader pool1 = new RadialGradient(
+                c1x, c1y, c1r,
+                new int[]{
+                        Color.argb(a1Peak, rHi, gHi, bHi),
+                        Color.argb(a1Mid, rMid, gMid, bMid),
+                        0x00000000
+                },
+                new float[]{0f, 0.50f, 1f},
+                Shader.TileMode.CLAMP);
+        rayPaint.setAlpha(255);
+        rayPaint.setShader(new ComposeShader(pool1, vertFade, PorterDuff.Mode.MULTIPLY));
+        canvas.drawRect(0f, 0f, w, horizonH, rayPaint);
 
-        int alphaB = Math.min(255, Math.round(alphaA * 0.34f));
-        cloudLayerPaint.setAlpha(alphaB);
-        canvas.drawRect(0f, 0f, w, h * 0.76f, cloudLayerPaint);
+        // 3. Secondary soft mist swell upper-left (out-of-phase drift)
+        float c2x = w * (0.22f + 0.07f * (float) Math.cos(t * 0.70f + 1.2f));
+        float c2y = h * 0.02f;
+        float c2r = w * 0.34f;
+        int a2Peak = Math.min(255, Math.round((night ? 0.14f : 0.20f) * densityMul * 255f));
+        Shader pool2 = new RadialGradient(
+                c2x, c2y, c2r,
+                new int[]{
+                        Color.argb(a2Peak, rHi, gHi, bHi),
+                        Color.argb(Math.round(a2Peak * 0.40f), rMid, gMid, bMid),
+                        0x00000000
+                },
+                new float[]{0f, 0.55f, 1f},
+                Shader.TileMode.CLAMP);
+        rayPaint.setShader(new ComposeShader(pool2, vertFade, PorterDuff.Mode.MULTIPLY));
+        canvas.drawRect(0f, 0f, w, horizonH, rayPaint);
+
+        // 4. Tertiary soft mist swell upper-right (balances top-right AirPlay/Customize bar)
+        float c3x = w * (0.80f + 0.06f * (float) Math.sin(t * 0.62f + 2.4f));
+        float c3y = h * 0.01f;
+        float c3r = w * 0.32f;
+        int a3Peak = Math.min(255, Math.round((night ? 0.13f : 0.18f) * densityMul * 255f));
+        Shader pool3 = new RadialGradient(
+                c3x, c3y, c3r,
+                new int[]{
+                        Color.argb(a3Peak, rHi, gHi, bHi),
+                        Color.argb(Math.round(a3Peak * 0.42f), rMid, gMid, bMid),
+                        0x00000000
+                },
+                new float[]{0f, 0.55f, 1f},
+                Shader.TileMode.CLAMP);
+        rayPaint.setShader(new ComposeShader(pool3, vertFade, PorterDuff.Mode.MULTIPLY));
+        canvas.drawRect(0f, 0f, w, horizonH, rayPaint);
+
+        rayPaint.setShader(null);
+        fillPaint.setShader(null);
     }
 
     private void drawRainLines(Canvas canvas, int w, int h, float dx, float baseLen, float varLen, boolean storm) {
