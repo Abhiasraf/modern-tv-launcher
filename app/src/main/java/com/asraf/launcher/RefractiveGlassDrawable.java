@@ -14,6 +14,7 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.SweepGradient;
 import android.graphics.drawable.Drawable;
+import android.os.SystemClock;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.LinearInterpolator;
 
@@ -35,7 +36,7 @@ public class RefractiveGlassDrawable extends Drawable {
     private final boolean hasWash;
 
     private boolean focused = false;
-    private boolean borderBeamEnabled = true;
+    private boolean borderBeamEnabled = false;
     private int insetRingColor = 0;
 
     private final RectF boundsF = new RectF();
@@ -54,6 +55,7 @@ public class RefractiveGlassDrawable extends Drawable {
     private SweepGradient beamSweep;
     private final Matrix beamMatrix = new Matrix();
     private float beamAngle = 0f;
+    private long lastBeamInvalidateMs = 0L;
     private ValueAnimator beamAnimator;
 
     private LinearGradient metalSweepShader;
@@ -127,12 +129,16 @@ public class RefractiveGlassDrawable extends Drawable {
 
     private void startBeamAnimator() {
         stopBeamAnimator();
+        lastBeamInvalidateMs = 0L;
         beamAnimator = ValueAnimator.ofFloat(0f, 360f);
         beamAnimator.setDuration(6500L);
         beamAnimator.setRepeatCount(ValueAnimator.INFINITE);
         beamAnimator.setRepeatMode(ValueAnimator.RESTART);
         beamAnimator.setInterpolator(new LinearInterpolator());
         beamAnimator.addUpdateListener(a -> {
+            long now = SystemClock.uptimeMillis();
+            if (now - lastBeamInvalidateMs < 42L) return; // ~24 fps for slow 6.5s orbit
+            lastBeamInvalidateMs = now;
             beamAngle = (Float) a.getAnimatedValue();
             invalidateSelf();
         });

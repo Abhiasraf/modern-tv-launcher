@@ -2,11 +2,13 @@ package com.asraf.launcher;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
@@ -19,9 +21,18 @@ public class AmbientBackdropView extends View {
 
     private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
     private final Paint secondaryPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+    private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+    private final RectF dstRect = new RectF();
     private final int[] primaryColors = new int[]{0, 0, 0, 0x0006070B};
     private final Matrix secondaryMatrix = new Matrix();
     private final DecelerateInterpolator interpolator = new DecelerateInterpolator();
+
+    private static final int CACHE_W = 240;
+    private static final int CACHE_H = 135;
+    private Bitmap cachedBitmap;
+    private Canvas cachedCanvas;
+    private boolean cachedTransparentBase = false;
+    private boolean cachedGlowEnabled = true;
 
     private int currentColor = 0xFFB91C1C;
     private float focalX = 0.22f;
@@ -98,6 +109,11 @@ public class AmbientBackdropView extends View {
             animator.cancel();
             animator = null;
         }
+        if (cachedBitmap != null) {
+            cachedBitmap.recycle();
+            cachedBitmap = null;
+            cachedCanvas = null;
+        }
         super.onDetachedFromWindow();
     }
 
@@ -115,21 +131,32 @@ public class AmbientBackdropView extends View {
         int h = getHeight();
         if (w <= 0 || h <= 0) return;
 
-        // Deep OLED obsidian base when 3D forest is off; soft living-green scrim when 3D forest is on
-        if (transparentBase) {
-            canvas.drawColor(0x46050A07);
-        } else {
-            canvas.drawColor(BASE_COLOR);
+        if (!glowEnabled) {
+            canvas.drawColor(transparentBase ? 0x46050A07 : BASE_COLOR);
+            return;
         }
-        if (!glowEnabled) return;
 
-        float radius = Math.max(w, h) * 0.72f;
-        boolean sizeChanged = (w != cachedW || h != cachedH);
+        // Pre-render the smooth radial backdrop into a tiny 240x135 bitmap and blit it once
+        // per frame instead of running two full-screen 1080p RadialGradient shaders every frame.
+        if (cachedBitmap == null) {
+            cachedBitmap = Bitmap.createBitmap(CACHE_W, CACHE_H, Bitmap.Config.ARGB_8888);
+            cachedCanvas = new Canvas(cachedBitmap);
+            cachedW = -1;
+        }
 
-        if (sizeChanged || currentColor != cachedColor
-                || focalX != cachedFocalX || focalY != cachedFocalY) {
-            float cx = w * focalX;
-            float cy = h * focalY;
+        boolean needsBake = (cachedW != CACHE_W || cachedH != CACHE_H
+                || currentColor != cachedColor
+                || focalX != cachedFocalX || focalY != cachedFocalY
+                || transparentBase != cachedTransparentBase
+                || glowEnabled != cachedGlowEnabled);
+
+        if (needsBake) {
+            cachedBitmap.eraseColor(0);
+            cachedCanvas.drawColor(transparentBase ? 0x46050A07 : BASE_COLOR);
+
+            float radius = Math.max(CACHE_W, CACHE_H) * 0.72f;
+            float cx = CACHE_W * focalX;
+            float cy = CACHE_H * focalY;
             int r = Color.red(currentColor);
             int g = Color.green(currentColor);
             int b = Color.blue(currentColor);
@@ -142,7 +169,7 @@ public class AmbientBackdropView extends View {
                     PRIMARY_STOPS,
                     Shader.TileMode.CLAMP));
 
-            if (sizeChanged || secondaryGradient == null) {
+            if (secondaryGradient == null) {
                 secondaryGradient = new RadialGradient(
                         0f, 0f, radius * 0.65f,
                         SECONDARY_COLORS,
@@ -150,17 +177,22 @@ public class AmbientBackdropView extends View {
                         Shader.TileMode.CLAMP);
                 secondaryPaint.setShader(secondaryGradient);
             }
-            secondaryMatrix.setTranslate(w * (1f - focalX), h * (1f - focalY * 0.6f));
+            secondaryMatrix.setTranslate(CACHE_W * (1f - focalX), CACHE_H * (1f - focalY * 0.6f));
             secondaryGradient.setLocalMatrix(secondaryMatrix);
 
-            cachedW = w;
-            cachedH = h;
+            cachedCanvas.drawRect(0, 0, CACHE_W, CACHE_H, glowPaint);
+            cachedCanvas.drawRect(0, 0, CACHE_W, CACHE_H, secondaryPaint);
+
+            cachedW = CACHE_W;
+            cachedH = CACHE_H;
             cachedColor = currentColor;
             cachedFocalX = focalX;
             cachedFocalY = focalY;
+            cachedTransparentBase = transparentBase;
+            cachedGlowEnabled = glowEnabled;
         }
 
-        canvas.drawRect(0, 0, w, h, glowPaint);
-        canvas.drawRect(0, 0, w, h, secondaryPaint);
+        dstRect.set(0f, 0f, w, h);
+        canvas.drawBitmap(cachedBitmap, null, dstRect, bitmapPaint);
     }
 }

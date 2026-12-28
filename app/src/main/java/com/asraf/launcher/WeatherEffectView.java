@@ -1,6 +1,7 @@
 package com.asraf.launcher;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -38,7 +39,8 @@ public class WeatherEffectView extends View {
     }
 
     private static final int PARTICLE_COUNT = 72;
-    private static final long FRAME_DELAY_MS = 33L; // ~30 fps
+    private static final long FRAME_DELAY_FAST_MS = 50L; // ~20 fps for smooth rain/snow/wind/storm without GPU backlog
+    private static final long FRAME_DELAY_SLOW_MS = 100L; // ~10 fps for slow ambient sun/clouds/stars
 
     // High-Horizon Soft-Focus Overcast Diffusion (Combined Option 1 + 2)
     private float cloudDrift = 0f;
@@ -64,6 +66,7 @@ public class WeatherEffectView extends View {
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
     private final Paint rayPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
     private final Paint cloudFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+    private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
     private final Paint boltPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path wedgePath = new Path();
     private final Path windPath = new Path();
@@ -71,7 +74,16 @@ public class WeatherEffectView extends View {
     private final Path boltPath = new Path();
     private final Path cloudPath = new Path();
     private final RectF ovalF = new RectF();
-    private float cachedCloudBlurPx = -1f;
+    private final RectF dstRect = new RectF();
+    private final Bitmap[] cloudBitmaps = new Bitmap[3];
+    private int cachedCloudPaletteKey = Integer.MIN_VALUE;
+    private Shader cachedSkyWashShader;
+    private int cachedSkyWashKey = Integer.MIN_VALUE;
+    private Bitmap sunCoronaBitmap;
+    private Bitmap sunBodyBitmap;
+    private Bitmap sunRimBitmap;
+    private Bitmap sunWispBitmap;
+    private int cachedSunPaletteKey = Integer.MIN_VALUE;
     private final Random random = new Random(42L);
 
     private WeatherManager.Condition condition = null;
@@ -92,13 +104,23 @@ public class WeatherEffectView extends View {
 
     private AtmosphereCallback callback;
 
+    private long getFrameDelayMs() {
+        if (condition == WeatherManager.Condition.RAIN
+                || condition == WeatherManager.Condition.STORM
+                || condition == WeatherManager.Condition.SNOW
+                || condition == WeatherManager.Condition.WIND) {
+            return FRAME_DELAY_FAST_MS;
+        }
+        return FRAME_DELAY_SLOW_MS;
+    }
+
     private final Runnable frameRunnable = new Runnable() {
         @Override
         public void run() {
             if (!active || !effectEnabled || condition == null) return;
             stepAnimation();
             invalidate();
-            postDelayed(this, FRAME_DELAY_MS);
+            postDelayed(this, getFrameDelayMs());
         }
     };
 
@@ -192,11 +214,19 @@ public class WeatherEffectView extends View {
         restartLoopIfNeeded();
     }
 
+    /** Temporarily yields GPU to D-pad focus/navigation animations for snappy input. */
+    public void pauseBriefly(long ms) {
+        if (!active || !effectEnabled || condition == null) return;
+        removeCallbacks(frameRunnable);
+        lastFrameMs = SystemClock.uptimeMillis() + ms;
+        postDelayed(frameRunnable, ms);
+    }
+
     private void restartLoopIfNeeded() {
         removeCallbacks(frameRunnable);
         if (active && effectEnabled && condition != null && !isReducedMotion()) {
             lastFrameMs = SystemClock.uptimeMillis();
-            postDelayed(frameRunnable, FRAME_DELAY_MS);
+            postDelayed(frameRunnable, getFrameDelayMs());
         }
     }
 
@@ -213,7 +243,25 @@ public class WeatherEffectView extends View {
     @Override
     protected void onDetachedFromWindow() {
         removeCallbacks(frameRunnable);
+        releaseCachedBitmaps();
         super.onDetachedFromWindow();
+    }
+
+    private void releaseCachedBitmaps() {
+        for (int i = 0; i < cloudBitmaps.length; i++) {
+            if (cloudBitmaps[i] != null) {
+                cloudBitmaps[i].recycle();
+                cloudBitmaps[i] = null;
+            }
+        }
+        cachedCloudPaletteKey = Integer.MIN_VALUE;
+        cachedSkyWashShader = null;
+        cachedSkyWashKey = Integer.MIN_VALUE;
+        if (sunCoronaBitmap != null) { sunCoronaBitmap.recycle(); sunCoronaBitmap = null; }
+        if (sunBodyBitmap != null) { sunBodyBitmap.recycle(); sunBodyBitmap = null; }
+        if (sunRimBitmap != null) { sunRimBitmap.recycle(); sunRimBitmap = null; }
+        if (sunWispBitmap != null) { sunWispBitmap.recycle(); sunWispBitmap = null; }
+        cachedSunPaletteKey = Integer.MIN_VALUE;
     }
 
     private static float getCurrentHourFloat() {
@@ -227,7 +275,7 @@ public class WeatherEffectView extends View {
 
     private void stepAnimation() {
         long now = SystemClock.uptimeMillis();
-        float dt = Math.min(0.08f, (now - lastFrameMs) / 1000f);
+        float dt = Math.max(0f, Math.min(0.12f, (now - lastFrameMs) / 1000f));
         lastFrameMs = now;
         elapsedSec += dt;
 
@@ -380,6 +428,99 @@ public class WeatherEffectView extends View {
         }
     }
 
+    private void ensureSunBitmaps(int rLimb, int gLimb, int bLimb,
+                                  int rWarm, int gWarm, int bWarm,
+                                  int rDeep, int gDeep, int bDeep) {
+        int key = (rLimb << 16) ^ (gLimb << 8) ^ bLimb ^ (gWarm << 12) ^ (bWarm << 4);
+        if (key == cachedSunPaletteKey && sunCoronaBitmap != null && sunBodyBitmap != null
+                && sunRimBitmap != null && sunWispBitmap != null) {
+            return;
+        }
+        cachedSunPaletteKey = key;
+
+        // 1. Pre-baked outer atmospheric corona (256x256)
+        if (sunCoronaBitmap == null) {
+            sunCoronaBitmap = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888);
+        } else {
+            sunCoronaBitmap.eraseColor(0);
+        }
+        Canvas c = new Canvas(sunCoronaBitmap);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        p.setShader(new RadialGradient(
+                128f, 128f, 128f,
+                new int[]{
+                        Color.argb(105, rLimb, gLimb, bLimb),
+                        Color.argb(54, rWarm, gWarm, bWarm),
+                        Color.argb(18, rDeep, gDeep, bDeep),
+                        0x00000000
+                },
+                new float[]{0.30f, 0.50f, 0.74f, 1.0f},
+                Shader.TileMode.CLAMP));
+        c.drawCircle(128f, 128f, 128f, p);
+
+        // 2. Pre-baked single feathered solar wisp (96x192)
+        if (sunWispBitmap == null) {
+            sunWispBitmap = Bitmap.createBitmap(96, 192, Bitmap.Config.ARGB_8888);
+        } else {
+            sunWispBitmap.eraseColor(0);
+        }
+        c.setBitmap(sunWispBitmap);
+        Shader lengthGrad = new LinearGradient(
+                0f, 0f, 0f, 192f,
+                new int[]{
+                        Color.argb(255, rLimb, gLimb, bLimb),
+                        Color.argb(115, rWarm, gWarm, bWarm),
+                        0x00000000
+                },
+                new float[]{0f, 0.48f, 1f},
+                Shader.TileMode.CLAMP);
+        Shader crossGrad = new LinearGradient(
+                0f, 0f, 96f, 0f,
+                new int[]{0x00FFFFFF, 0x44FFFFFF, 0xFFFFFFFF, 0x44FFFFFF, 0x00FFFFFF},
+                new float[]{0f, 0.24f, 0.50f, 0.76f, 1f},
+                Shader.TileMode.CLAMP);
+        p.setShader(new ComposeShader(lengthGrad, crossGrad, PorterDuff.Mode.MULTIPLY));
+        c.drawRect(0f, 0f, 96f, 192f, p);
+
+        // 3. Pre-baked solar body disc (256x256)
+        if (sunBodyBitmap == null) {
+            sunBodyBitmap = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888);
+        } else {
+            sunBodyBitmap.eraseColor(0);
+        }
+        c.setBitmap(sunBodyBitmap);
+        p.setShader(new RadialGradient(
+                128f - 128f * 0.12f, 128f + 128f * 0.10f, 128f,
+                new int[]{
+                        Color.argb(235, 214, 134, 52),
+                        Color.argb(242, 232, 162, 74),
+                        Color.argb(248, rLimb, gLimb, bLimb),
+                        Color.argb(0, rWarm, gWarm, bWarm)
+                },
+                new float[]{0f, 0.62f, 0.94f, 1.0f},
+                Shader.TileMode.CLAMP));
+        c.drawCircle(128f, 128f, 128f, p);
+
+        // 4. Pre-baked luminous solar rim glow (256x256)
+        if (sunRimBitmap == null) {
+            sunRimBitmap = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888);
+        } else {
+            sunRimBitmap.eraseColor(0);
+        }
+        c.setBitmap(sunRimBitmap);
+        p.setShader(new RadialGradient(
+                128f, 128f, 128f,
+                new int[]{
+                        0x00000000,
+                        Color.argb(88, 255, 224, 158),
+                        Color.argb(42, rWarm, gWarm, bWarm),
+                        0x00000000
+                },
+                new float[]{0.76f, 0.82f, 0.91f, 1.0f},
+                Shader.TileMode.CLAMP));
+        c.drawCircle(128f, 128f, 128f, p);
+    }
+
     private void drawDynamicSun(Canvas canvas, int w, int h, float hour) {
         float dayT = Math.max(0f, Math.min(1f, (hour - 6.0f) / 13.5f));
         float arc = (float) Math.sin(dayT * Math.PI);
@@ -403,23 +544,16 @@ public class WeatherEffectView extends View {
         int gDeep = Math.round(84 - golden * 20);
         int bDeep = Math.round(26 - golden * 12);
 
-        // 1. Wide, restrained OLED-friendly outer atmospheric corona fading cleanly into pure OLED black
-        rayPaint.setAlpha(255);
-        rayPaint.setShader(new RadialGradient(
-                sunX, sunY, sunR * 3.1f * breathe,
-                new int[]{
-                        Color.argb(105, rLimb, gLimb, bLimb),
-                        Color.argb(54, rWarm, gWarm, bWarm),
-                        Color.argb(18, rDeep, gDeep, bDeep),
-                        0x00000000
-                },
-                new float[]{0.30f, 0.50f, 0.74f, 1.0f},
-                Shader.TileMode.CLAMP));
-        canvas.drawCircle(sunX, sunY, sunR * 3.1f * breathe, rayPaint);
+        ensureSunBitmaps(rLimb, gLimb, bLimb, rWarm, gWarm, bWarm, rDeep, gDeep, bDeep);
 
-        // 2. Animated silky solar corona wisps swirling gently outward from the sun's rim
+        // 1. Wide outer atmospheric corona (pre-baked bitmap blit)
+        float coronaR = sunR * 3.1f * breathe;
+        bitmapPaint.setAlpha(255);
+        dstRect.set(sunX - coronaR, sunY - coronaR, sunX + coronaR, sunY + coronaR);
+        canvas.drawBitmap(sunCoronaBitmap, null, dstRect, bitmapPaint);
+
+        // 2. Animated silky solar corona wisps (pre-baked feathered wisp bitmap blits)
         for (int i = 0; i < 10; i++) {
-            // Fan along the visible bottom-left / left / bottom arc of the cropped sun (105° .. 265°)
             float baseDeg = 102f + i * 17.5f;
             float swayDeg = (float) Math.sin(elapsedSec * (0.28f + (i % 3) * 0.09f) + i * 1.4f) * 6.5f;
             float angleDeg = baseDeg + swayDeg;
@@ -428,62 +562,29 @@ public class WeatherEffectView extends View {
             float len = sunR * (0.85f + (i % 3) * 0.28f) * (0.94f + 0.06f * wispPulse);
             float halfW = sunR * (0.24f + (i % 2) * 0.11f);
             int aPeak = Math.min(255, Math.round((34 + (i % 3) * 8) * wispPulse));
-            int aMid = Math.min(255, Math.round(aPeak * 0.45f));
 
-            Shader lengthGrad = new LinearGradient(
-                    0f, sunR * 0.88f, 0f, sunR + len,
-                    new int[]{
-                            Color.argb(aPeak, rLimb, gLimb, bLimb),
-                            Color.argb(aMid, rWarm, gWarm, bWarm),
-                            0x00000000
-                    },
-                    new float[]{0f, 0.48f, 1f},
-                    Shader.TileMode.CLAMP);
-
-            Shader crossGrad = new LinearGradient(
-                    -halfW, 0f, halfW, 0f,
-                    new int[]{0x00FFFFFF, 0x44FFFFFF, 0xFFFFFFFF, 0x44FFFFFF, 0x00FFFFFF},
-                    new float[]{0f, 0.24f, 0.50f, 0.76f, 1f},
-                    Shader.TileMode.CLAMP);
-
-            rayPaint.setShader(new ComposeShader(lengthGrad, crossGrad, PorterDuff.Mode.MULTIPLY));
+            bitmapPaint.setAlpha(aPeak);
+            dstRect.set(-halfW, sunR * 0.85f, halfW, sunR + len);
             canvas.save();
             canvas.translate(sunX, sunY);
             canvas.rotate(angleDeg - 90f);
-            canvas.drawRect(-halfW, sunR * 0.85f, halfW, sunR + len, rayPaint);
+            canvas.drawBitmap(sunWispBitmap, null, dstRect, bitmapPaint);
             canvas.restore();
         }
-        rayPaint.setShader(null);
 
-        // 3. Luminous golden-amber solar body (no black eclipse center; dark-room OLED balanced)
-        fillPaint.setAlpha(255);
-        fillPaint.setShader(new RadialGradient(
-                sunX - sunR * 0.12f, sunY + sunR * 0.10f, sunR * 1.05f,
-                new int[]{
-                        Color.argb(235, 214, 134, 52),   // rich molten amber interior
-                        Color.argb(242, 232, 162, 74),   // warm honey-gold mid
-                        Color.argb(248, rLimb, gLimb, bLimb), // luminous champagne-gold limb
-                        Color.argb(0, rWarm, gWarm, bWarm)
-                },
-                new float[]{0f, 0.62f, 0.94f, 1.0f},
-                Shader.TileMode.CLAMP));
-        canvas.drawCircle(sunX, sunY, sunR * 1.02f, fillPaint);
+        // 3. Luminous golden-amber solar body (pre-baked bitmap blit)
+        float bodyR = sunR * 1.02f;
+        bitmapPaint.setAlpha(255);
+        dstRect.set(sunX - bodyR, sunY - bodyR, sunX + bodyR, sunY + bodyR);
+        canvas.drawBitmap(sunBodyBitmap, null, dstRect, bitmapPaint);
 
-        // 4. Soft breathing luminous solar rim glow kissing the edge of the disc
+        // 4. Soft breathing luminous solar rim glow (pre-baked bitmap blit)
         float rimPulse = 0.80f + 0.20f * (float) Math.sin(elapsedSec * 0.75f);
-        rayPaint.setShader(new RadialGradient(
-                sunX, sunY, sunR * 1.24f,
-                new int[]{
-                        0x00000000,
-                        Color.argb(Math.round(88 * rimPulse), 255, 224, 158),
-                        Color.argb(Math.round(42 * rimPulse), rWarm, gWarm, bWarm),
-                        0x00000000
-                },
-                new float[]{0.76f, 0.82f, 0.91f, 1.0f},
-                Shader.TileMode.CLAMP));
-        canvas.drawCircle(sunX, sunY, sunR * 1.24f, rayPaint);
-        rayPaint.setShader(null);
-        fillPaint.setShader(null);
+        float rimR = sunR * 1.24f;
+        bitmapPaint.setAlpha(Math.round(255f * rimPulse));
+        dstRect.set(sunX - rimR, sunY - rimR, sunX + rimR, sunY + rimR);
+        canvas.drawBitmap(sunRimBitmap, null, dstRect, bitmapPaint);
+        bitmapPaint.setAlpha(255);
     }
 
     private void drawNightSky(Canvas canvas, int w, int h, float hour, boolean showMoon) {
@@ -614,6 +715,54 @@ public class WeatherEffectView extends View {
      *   top-lit silver -> slate LinearGradient + GPU BlurMaskFilter) drifting slowly across the top sky
      * - Zero overlapping circle rings, zero distraction behind the Watch Now cards
      */
+    private void ensureCloudBitmaps(int paletteKey,
+                                    int rTop, int gTop, int bTop,
+                                    int rMid, int gMid, int bMid,
+                                    int rBot, int gBot, int bBot) {
+        if (paletteKey == cachedCloudPaletteKey && cloudBitmaps[0] != null) {
+            return;
+        }
+        cachedCloudPaletteKey = paletteKey;
+
+        // Pre-bake each sculpted cumulus variant into a compact 256x128 bitmap with the
+        // BlurMaskFilter and top-lit gradient baked in once (avoids 6 live GPU blurs/frame).
+        final int bmpW = 256;
+        final int bmpH = 128;
+        final float pad = 22f;
+        final float cw = bmpW - pad * 2f;
+        final float ch = (bmpH - pad * 2f) / 1.24f;
+        final float cx = bmpW * 0.5f;
+        final float baseY = pad + ch;
+
+        cloudFillPaint.setMaskFilter(new BlurMaskFilter(11f, BlurMaskFilter.Blur.NORMAL));
+        cloudFillPaint.setAlpha(255);
+        cloudFillPaint.setShader(new LinearGradient(
+                cx, baseY - ch * 0.95f,
+                cx, baseY + ch * 0.28f,
+                new int[]{
+                        Color.argb(255, rTop, gTop, bTop),
+                        Color.argb(158, rMid, gMid, bMid),
+                        Color.argb(31, rBot, gBot, bBot),
+                        0x00000000
+                },
+                new float[]{0f, 0.45f, 0.84f, 1f},
+                Shader.TileMode.CLAMP));
+
+        Canvas c = new Canvas();
+        for (int v = 0; v < 3; v++) {
+            if (cloudBitmaps[v] == null) {
+                cloudBitmaps[v] = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888);
+            } else {
+                cloudBitmaps[v].eraseColor(0);
+            }
+            c.setBitmap(cloudBitmaps[v]);
+            buildSculptedCloudPath(cloudPath, cx, baseY, cw, ch, v);
+            c.drawPath(cloudPath, cloudFillPaint);
+        }
+        cloudFillPaint.setShader(null);
+        cloudFillPaint.setMaskFilter(null);
+    }
+
     private void drawProminentClouds(Canvas canvas, int w, int h, boolean night, float intensity) {
         float cov = Math.max(0.18f, Math.min(1.0f, intensity));
         boolean storm = (condition == WeatherManager.Condition.STORM);
@@ -641,31 +790,33 @@ public class WeatherEffectView extends View {
             rBot = 44; gBot = 56; bBot = 78;
         }
 
-        // 1. Soft atmospheric overcast wash fading smoothly across the upper-to-mid sky
+        int paletteKey = (rTop << 16) ^ (gTop << 8) ^ bTop ^ (rMid << 4) ^ (bBot << 2);
+
+        // 1. Soft atmospheric overcast wash fading smoothly across the upper-to-mid sky (cached shader)
         float skyH = h * (0.48f + cov * 0.16f);
         int washTop = Math.min(255, Math.round((night ? 0.20f : 0.28f) * (0.55f + 0.45f * cov) * 255f));
+        int skyWashKey = paletteKey ^ (washTop << 20) ^ (Math.round(skyH) << 2);
+        if (cachedSkyWashShader == null || skyWashKey != cachedSkyWashKey) {
+            cachedSkyWashKey = skyWashKey;
+            cachedSkyWashShader = new LinearGradient(
+                    0f, 0f, 0f, skyH,
+                    new int[]{
+                            Color.argb(washTop, rMid, gMid, bMid),
+                            Color.argb(Math.round(washTop * 0.45f), rBot, gBot, bBot),
+                            0x00000000
+                    },
+                    new float[]{0f, 0.55f, 1f},
+                    Shader.TileMode.CLAMP);
+        }
         fillPaint.setAlpha(255);
-        fillPaint.setShader(new LinearGradient(
-                0f, 0f, 0f, skyH,
-                new int[]{
-                        Color.argb(washTop, rMid, gMid, bMid),
-                        Color.argb(Math.round(washTop * 0.45f), rBot, gBot, bBot),
-                        0x00000000
-                },
-                new float[]{0f, 0.55f, 1f},
-                Shader.TileMode.CLAMP));
+        fillPaint.setShader(cachedSkyWashShader);
         canvas.drawRect(0f, 0f, w, skyH, fillPaint);
         fillPaint.setShader(null);
 
-        // 2. Unified soft-focus sculpted cumulus clouds drifting across upper AND mid sky
-        float blurPx = Math.max(10f, Math.min(w, h) * 0.020f);
-        if (Math.abs(blurPx - cachedCloudBlurPx) > 0.5f) {
-            cachedCloudBlurPx = blurPx;
-            cloudFillPaint.setMaskFilter(new BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL));
-        }
+        // 2. Unified soft-focus sculpted cumulus clouds (pre-baked blurred bitmaps)
+        ensureCloudBitmaps(paletteKey, rTop, gTop, bTop, rMid, gMid, bMid, rBot, gBot, bBot);
 
         // Cloud definitions: {startX, baseY, widthFrac, heightFrac, speed, opacityWeight, variant}
-        // Upper sky clouds are clearer; mid-sky clouds are wider & softer for natural depth behind cards
         final float[][] clouds = new float[][]{
                 {0.14f, 0.15f, 0.29f, 0.110f, 0.0085f, 0.92f, 0f}, // upper-left
                 {0.62f, 0.13f, 0.33f, 0.118f, 0.0068f, 1.00f, 1f}, // upper-right
@@ -675,7 +826,7 @@ public class WeatherEffectView extends View {
                 {0.56f, 0.54f, 0.40f, 0.135f, 0.0046f, 0.46f, 2f}  // lower-mid distant veil
         };
 
-        int activeCount = (cov < 0.30f) ? 2 : (cov < 0.50f ? 3 : (cov < 0.70f ? 4 : (cov < 0.88f ? 5 : 6)));
+        int activeCount = (cov < 0.30f) ? 2 : (cov < 0.55f ? 3 : 4);
         float speedMul = (storm || condition == WeatherManager.Condition.WIND) ? 2.0f : 1.0f;
         float baseOpacity = (night ? 0.38f : 0.48f) * (0.62f + 0.38f * cov);
 
@@ -687,27 +838,20 @@ public class WeatherEffectView extends View {
             float cxPos = ((c[0] * span + elapsedSec * c[4] * speedMul * w) % span) - cw * 0.7f;
             float cyPos = h * c[1] + (float) Math.sin(elapsedSec * 0.25f + i * 1.6f) * h * 0.006f;
 
-            buildSculptedCloudPath(cloudPath, cxPos, cyPos, cw, ch, (int) c[6]);
+            // Map the padded 256x128 pre-baked bitmap back onto the exact cloud bounds
+            float padX = cw * (22f / 212f);
+            float padY = ch * (22f / 67.74f);
+            dstRect.set(
+                    cxPos - cw * 0.5f - padX,
+                    cyPos - ch - padY,
+                    cxPos + cw * 0.5f + padX,
+                    cyPos + ch * 0.24f + padY);
 
             int aTop = Math.min(255, Math.round(baseOpacity * c[5] * 255f));
-            int aMid = Math.min(255, Math.round(aTop * 0.62f));
-            int aBot = Math.min(255, Math.round(aTop * 0.12f));
-
-            cloudFillPaint.setAlpha(255);
-            cloudFillPaint.setShader(new LinearGradient(
-                    cxPos, cyPos - ch * 0.95f,
-                    cxPos, cyPos + ch * 0.28f,
-                    new int[]{
-                            Color.argb(aTop, rTop, gTop, bTop),
-                            Color.argb(aMid, rMid, gMid, bMid),
-                            Color.argb(aBot, rBot, gBot, bBot),
-                            0x00000000
-                    },
-                    new float[]{0f, 0.45f, 0.84f, 1f},
-                    Shader.TileMode.CLAMP));
-            canvas.drawPath(cloudPath, cloudFillPaint);
+            bitmapPaint.setAlpha(aTop);
+            canvas.drawBitmap(cloudBitmaps[(int) c[6]], null, dstRect, bitmapPaint);
         }
-        cloudFillPaint.setShader(null);
+        bitmapPaint.setAlpha(255);
     }
 
     /**
@@ -785,12 +929,8 @@ public class WeatherEffectView extends View {
 
     private void drawSnow(Canvas canvas, int w, int h) {
         // Subtle icy horizon frost mist
-        fillPaint.setAlpha(255); // gradient alphas are absolute; don't inherit a leftover paint alpha
-        fillPaint.setShader(new LinearGradient(
-                0f, h * 0.76f, 0f, h,
-                0x00DBEAFE, 0x14DBEAFE, Shader.TileMode.CLAMP));
-        canvas.drawRect(0f, h * 0.76f, w, h, fillPaint);
-        fillPaint.setShader(null);
+        fillPaint.setColor(0x0CDBEAFE);
+        canvas.drawRect(0f, h * 0.80f, w, h, fillPaint);
 
         for (int i = 0; i < 44; i++) {
             int depth = (i % 6 == 0) ? 2 : (i % 3 == 0 ? 1 : 0);
@@ -798,14 +938,10 @@ public class WeatherEffectView extends View {
             float sx = px[i] * w;
             float sy = py[i] * h;
             if (depth == 2) {
-                fillPaint.setAlpha(255); // gradient alphas are absolute; don't inherit a leftover paint alpha
-                fillPaint.setShader(new RadialGradient(
-                        sx, sy, rad * 1.4f,
-                        new int[]{0x68F8FCFF, 0x30E2F0FF, 0x00E2F0FF},
-                        new float[]{0f, 0.55f, 1f},
-                        Shader.TileMode.CLAMP));
+                fillPaint.setColor(0x28E2F0FF);
                 canvas.drawCircle(sx, sy, rad * 1.4f, fillPaint);
-                fillPaint.setShader(null);
+                fillPaint.setColor(0x64F8FCFF);
+                canvas.drawCircle(sx, sy, rad * 0.75f, fillPaint);
             } else {
                 fillPaint.setColor(Color.argb(depth == 1 ? 86 : 46, 238, 246, 255));
                 canvas.drawCircle(sx, sy, rad, fillPaint);
@@ -814,24 +950,19 @@ public class WeatherEffectView extends View {
     }
 
     private void drawWind(Canvas canvas, int w, int h) {
-        // Subtle curved translucent wind ribbons
+        // Subtle curved translucent wind ribbons (no per-frame LinearGradient allocations)
         strokePaint.setStrokeWidth(1.4f);
+        strokePaint.setShader(null);
+        strokePaint.setColor(0x24E2F2E8);
         for (int i = 0; i < 14; i++) {
             float rx = px[i] * w;
             float ry = py[i] * h + (float) Math.sin(elapsedSec * 2.0f + pPhase[i]) * 12f;
             float len = w * (0.09f + pSize[i] * 0.06f);
-            strokePaint.setAlpha(255); // gradient alphas are absolute; don't inherit a leftover paint alpha
-            strokePaint.setShader(new LinearGradient(
-                    rx, ry, rx + len, ry,
-                    new int[]{0x00E2F2E8, 0x26E2F2E8, 0x00E2F2E8},
-                    new float[]{0f, 0.45f, 1f},
-                    Shader.TileMode.CLAMP));
             windPath.reset();
             windPath.moveTo(rx, ry);
             windPath.quadTo(rx + len * 0.5f, ry - 10f * (float) Math.sin(elapsedSec * 2.2f + i), rx + len, ry - 4f);
             canvas.drawPath(windPath, strokePaint);
         }
-        strokePaint.setShader(null);
 
         // Gentle swirling wind-carried motes
         fillPaint.setColor(0x34D9F99D);

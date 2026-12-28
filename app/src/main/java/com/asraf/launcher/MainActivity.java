@@ -414,7 +414,7 @@ public class MainActivity extends Activity {
         utilRow.setPadding(dp(5), dp(4), dp(5), dp(4));
         utilRow.setClipChildren(false);
         utilRow.setClipToPadding(false);
-        utilRow.setElevation(dp(10));
+        // Avoid invisible black elevation shadows on the dark OLED backdrop (saves HWUI GPU pass)
         RefractiveGlassDrawable dockBarBg = new RefractiveGlassDrawable(
                 dp(99), dpF(1f), dpF(1.5f),
                 0x8A0B0D14, 0x8A0B0D14, 0, false);
@@ -961,7 +961,7 @@ public class MainActivity extends Activity {
         weatherBox.setPadding(dp(14), 0, dp(14), 0);
         weatherBox.setFocusable(true);
         weatherBox.setClickable(true);
-        weatherBox.setElevation(dp(10));
+        // Avoid invisible black elevation shadow on dark OLED backdrop
         weatherBox.setVisibility(View.GONE);
 
         RefractiveGlassDrawable weatherBg = createGlassCapsule(0xFF38BDF8);
@@ -1074,7 +1074,7 @@ public class MainActivity extends Activity {
         pill.setPadding(dp(12), 0, dp(12), 0);
         pill.setFocusable(true);
         pill.setClickable(true);
-        pill.setElevation(dp(10));
+        // Avoid invisible black elevation shadow on dark OLED backdrop
 
         airPlayDot = new TextView(this);
         airPlayDot.setText("●");
@@ -1145,7 +1145,7 @@ public class MainActivity extends Activity {
         pill.setPadding(dp(14), 0, dp(14), 0);
         pill.setFocusable(true);
         pill.setClickable(true);
-        pill.setElevation(dp(10));
+        // Avoid invisible black elevation shadow on dark OLED backdrop
 
         vpnDot = new TextView(this);
         vpnDot.setText("●");
@@ -1190,7 +1190,7 @@ public class MainActivity extends Activity {
         FrameLayout pill = new FrameLayout(this);
         pill.setFocusable(true);
         pill.setClickable(true);
-        pill.setElevation(dp(10));
+        // Avoid invisible black elevation shadow on dark OLED backdrop
 
         ImageView icon = new ImageView(this);
         icon.setImageResource(R.drawable.ic_power);
@@ -1221,7 +1221,7 @@ public class MainActivity extends Activity {
         tv.setPadding(dp(15), 0, dp(15), 0);
         tv.setFocusable(true);
         tv.setClickable(true);
-        tv.setElevation(dp(10));
+        // Avoid invisible black elevation shadow on dark OLED backdrop
 
         RefractiveGlassDrawable pillBg = createGlassCapsule(0xFFD0BCFF);
         tv.setBackground(pillBg);
@@ -1314,7 +1314,7 @@ public class MainActivity extends Activity {
         card.setPadding(dp(compact ? 18 : 22), dp(20), dp(compact ? 18 : 22), dp(18));
         card.setFocusable(true);
         card.setClickable(true);
-        card.setElevation(dp(4));
+        // Avoid invisible black elevation shadow on dark OLED backdrop
 
         // Top row: App icon in Studio Glass frame + quiet uppercase Hallmark label (no pill-in-pill)
         LinearLayout topRow = new LinearLayout(this);
@@ -1419,7 +1419,7 @@ public class MainActivity extends Activity {
             cardBg.setFocused(hasFocus);
             cta.setTextColor(hasFocus ? 0xFFFFFFFF : 0xB3E6E0E9);
             arrow.setTextColor(hasFocus ? spec.accent : 0x77E6E0E9);
-            v.setElevation(hasFocus ? dp(24) : dp(4));
+            v.setTranslationZ(hasFocus ? dp(8) : 0f);
             if (hasFocus) {
                 applyHeroAccordionFocus(heroIndex);
                 backdrop.animateTo(spec.aura, focalX);
